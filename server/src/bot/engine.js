@@ -70,8 +70,10 @@ export const BOT_DEFAULTS = {
   forceTrade: false, // true = trade every candle: close the open trade and open a new one at each candle close
   maxHoldMin: 0, // trade duration: 0 = off; otherwise the maximum holding time - the trade is closed (profit or loss) after this many minutes
   stopAfterTrade: false, // true = the bot stops itself once its trade is fully closed (one trade, then stop)
-  takeProfitPct: 0, // 0 = the AI's ATR-based target; otherwise sell (or cover) once the trade is this many % in profit
+  takeProfitPct: 0, // 0 = the AI's ATR-based target; otherwise close once the trade's net profit (after fees) is this many % of the trade amount
+  stopLossPct: 0, // 0 = the AI's ATR-based stop; otherwise close once the trade's net loss (after fees) is this many % of the trade amount
   tradeAmount: 0, // 0 = risk-engine sizing; otherwise a fixed trade size (notional) in the quote currency, e.g. 100 USDT
+  tradePct: 0, // 0 = off; otherwise each trade uses this many % of the account capital (equity), e.g. 20 (tradeAmount wins when both are set)
   takeProfitUsd: 0, // 0 = off; otherwise close once the trade's profit reaches this amount (quote currency)
   stopLossUsd: 0, // 0 = off; otherwise close once the trade's loss reaches this amount - always, even with onlyProfitExit
   alternate: false, // true = strict BUY -> SELL -> BUY ... : the next trade's direction comes from the previous trade (shorting exchanges only)
@@ -210,6 +212,22 @@ async function openPosition(bot, user, signal, sizing, candles, candleTime) {
   });
 }
 
+// The user's own trade size, or null for risk-engine sizing: a fixed amount, else a % of the account capital.
+function fixedTradeSize(bot, sizing) {
+  if (Number(bot.tradeAmount) > 0) return Number(bot.tradeAmount) * (bot.autoMode ? sizing.sizeMult ?? 1 : 1);
+  if (Number(bot.tradePct) > 0 && sizing.equity > 0) return +((sizing.equity * Number(bot.tradePct)) / 100).toFixed(2);
+  return null;
+}
+
+// Take-profit % / stop-loss % are a share of the trade amount, net of fees: a 100 trade with TP 10% closes at +10
+// after fees, SL 5% at -5. Returns that amount, or 0 when the setting is off.
+const pctAmount = (pos, pct) => (Number(pct) > 0 && pos.cost > 0 ? (pos.cost * Number(pct)) / 100 : 0);
+// The tighter (closer to entry) of two stop prices.
+const tighterStop = (pos, a, b) => (!(a > 0) ? b : !(b > 0) ? a : pos.side === 'short' ? Math.min(a, b) : Math.max(a, b));
+// true when the user set their own exit (TP / SL as % or amount): then those exits (and the trade duration) close
+// the trade - the AI exit signal does not close it early.
+const userExits = (bot) => ['takeProfitPct', 'stopLossPct', 'takeProfitUsd', 'stopLossUsd'].some((k) => Number(bot[k]) > 0);
+
 async function openPositionNow(bot, user, signal, sizing, candles, candleTime) {
   const key = `bot:${bot._id}`;
   const settings = await getSettings(user._id);
@@ -218,7 +236,7 @@ async function openPositionNow(bot, user, signal, sizing, candles, candleTime) {
   markOrder(key);
   const short = signal.signal === 'SHORT';
   const { fill, info } = await executeOrder({
-    user, bot, mode: bot.mode, exchange: bot.exchange, symbol: bot.symbol, side: short ? 'SELL' : 'BUY', quoteAmount: Number(bot.tradeAmount) > 0 ? Number(bot.tradeAmount) * (bot.autoMode ? sizing.sizeMult ?? 1 : 1) : sizing.notional, short, leverage: bot.leverage,
+    user, bot, mode: bot.mode, exchange: bot.exchange, symbol: bot.symbol, side: short ? 'SELL' : 'BUY', quoteAmount: fixedTradeSize(bot, sizing) ?? sizing.notional, short, leverage: bot.leverage,
     reason: `${signal.signal} p=${(signal.probability * 100).toFixed(0)}% ${signal.quality} (${signal.strategyName})`, signal,
     clientOrderId: `nx${bot._id.slice(0, 8)}${candleTime}${short ? 'X' : 'B'}`,
   });
@@ -241,12 +259,21 @@ async function openPositionNow(bot, user, signal, sizing, candles, candleTime) {
   // screens show where the trade will close; the guard keeps them current from here on.
   const tpUsd = Number(bot.takeProfitUsd) || 0;
   const slUsd = Number(bot.stopLossUsd) || 0;
+  const tpPct = Number(bot.takeProfitPct) || 0;
+  const slPct = Number(bot.stopLossPct) || 0;
+  if (tpPct > 0) position.takeProfit = +priceForNetPnl(bot, position, pctAmount(position, tpPct)).toPrecision(10);
   if (tpUsd > 0) position.takeProfit = +priceForNetPnl(bot, position, tpUsd).toPrecision(10);
-  if (slUsd > 0) Object.assign(position, { stopLoss: +priceForNetPnl(bot, position, -slUsd).toPrecision(10), slUsd, slUsdNet: slUsd }, { initialStop: +priceForNetPnl(bot, position, -slUsd).toPrecision(10) });
+  // Stop: the user's % and / or amount replace the AI's ATR stop; with both set the tighter one applies.
+  if (slPct > 0 || slUsd > 0) {
+    const sl = tighterStop(position,
+      slPct > 0 ? +priceForNetPnl(bot, position, -pctAmount(position, slPct)).toPrecision(10) : 0,
+      slUsd > 0 ? +priceForNetPnl(bot, position, -slUsd).toPrecision(10) : 0);
+    Object.assign(position, { stopLoss: sl, initialStop: sl }, slUsd > 0 && { slUsd, slUsdNet: slUsd }, slPct > 0 && { slPct });
+  }
   await db.bots.update(bot._id, { position, lastSide: position.side, ...(bot.alternate && { tradeSeq: (bot.tradeSeq || 0) + 1 }) });
   const qtyLabel = await qtyText(bot.exchange, bot.symbol, fill.qty);
   const marginNote = (fill.sim?.marginBlocked ? ` | margin ${fill.sim.marginBlocked.toFixed(0)}` : '') + (fill.leverage ? ` | ${fill.leverage}x, liquidation ${(+fill.liqPrice).toFixed(4)}` : '');
-  await log(bot, 'trade', `${modeTag(bot)} ${short ? 'SELL SHORT' : 'BUY'} ${qtyLabel} ${info.base} @ ${fill.price.toFixed(4)} | risk ${sizing.riskPct}%${marginNote} | SL ${position.stopLoss.toFixed(4)}${slUsd > 0 ? ` (max loss -${slUsd} net)` : ''} TP ${position.takeProfit.toFixed(4)}${tpUsd > 0 ? ` (profit +${tpUsd} net, after fees)` : ''}${bot.alternate ? ` | alternating trade #${(bot.tradeSeq || 0) + 1}, next must be ${sideWord(short ? 'long' : 'short')}` : ''}`);
+  await log(bot, 'trade', `${modeTag(bot)} ${short ? 'SELL SHORT' : 'BUY'} ${qtyLabel} ${info.base} @ ${fill.price.toFixed(4)} | risk ${sizing.riskPct}%${marginNote} | size ${fill.cost.toFixed(2)}${Number(bot.tradePct) > 0 && !(Number(bot.tradeAmount) > 0) ? ` (${bot.tradePct}% of capital)` : ''} | SL ${position.stopLoss.toFixed(4)}${slPct > 0 ? ` (-${slPct}% = -${pctAmount(position, slPct).toFixed(2)} net)` : ''}${slUsd > 0 ? ` (max loss -${slUsd} net)` : ''} TP ${position.takeProfit.toFixed(4)}${tpUsd > 0 ? ` (profit +${tpUsd} net, after fees)` : tpPct > 0 ? ` (+${tpPct}% = +${pctAmount(position, tpPct).toFixed(2)} net, after fees)` : ''}${bot.alternate ? ` | alternating trade #${(bot.tradeSeq || 0) + 1}, next must be ${sideWord(short ? 'long' : 'short')}` : ''}`);
   notify(user._id, { type: 'trade', title: `${bot.name}: ${short ? 'sold short' : 'bought'} ${info.base}`, body: `${qtyLabel} @ ${fill.price.toFixed(4)} (${bot.mode})`, important: bot.mode === 'live' });
   if (bot.copyable && !short) events.emit('copy:open', { bot, user, notional: fill.cost, equity: sizing.equity });
   // Put the stop on the exchange straight away instead of waiting for the next tick.
@@ -271,7 +298,7 @@ async function syncExchangeStop(bot, user, price) {
   const pos = bot?.position;
   const short = pos?.side === 'short';
   // "Close only in profit": no resting stop on the exchange until the (trailing) stop itself sits in profit.
-  if (pos && bot.mode === 'live' && bot.onlyProfitExit && !(Number(bot.stopLossUsd) > 0) && !(pos.stopLoss > 0 && inProfit(pos, pos.stopLoss))) {
+  if (pos && bot.mode === 'live' && bot.onlyProfitExit && !(Number(bot.stopLossUsd) > 0) && !(Number(bot.stopLossPct) > 0) && !(pos.stopLoss > 0 && inProfit(pos, pos.stopLoss))) {
     if (pos.stopOrder) {
       const { client } = await tradingFor(user, bot.exchange);
       await client.cancelOrder(bot.symbol, pos.stopOrder.orderId);
@@ -459,7 +486,9 @@ async function closePositionNow(bot, user, price, reason, signal, exitCtx = {}) 
       }
     }
   }
-  await db.bots.update(bot._id, { position: leftover, stats, grid: leftover ? bot.grid : bot.grid ? null : undefined, ...(!leftover && { lastSide: pos.side || 'long' }) });
+  // Trade duration expired -> the next trade opens right away (next candle-loop pass), not at the next candle close.
+  const reenter = !leftover && !bot.stopAfterTrade && /^Trade duration/.test(reason);
+  await db.bots.update(bot._id, { position: leftover, stats, grid: leftover ? bot.grid : bot.grid ? null : undefined, ...(!leftover && { lastSide: pos.side || 'long' }), ...(reenter && { reenter: true }) });
   const ccyLog = await quoteOf(bot);
   await log(bot, pnl >= 0 ? 'profit' : 'loss', `${modeTag(bot)} ${short ? 'BUY TO COVER' : 'SELL'} @ ${exitPrice.toFixed(4)} (${reason}) | ${pnl >= 0 ? 'PROFIT' : 'LOSS'} ${signed(pnl)} ${ccyLog} (${signed(pnlPct)}%)${leftover ? ' - partial, remainder still open' : ''} | ${totalsText(stats, ccyLog)}`, { pnl, pnlPct, mode: bot.mode, totalPnl: stats.pnl, trades: stats.trades, wins: stats.wins });
   if (bot.mode === 'live' && leftover) await log(bot, 'warn', `Partial fill: ${leftover.qty.toFixed(8)} ${bot.symbol} is still open on the exchange - take-profit / stop-loss keep guarding it and the bot closes the rest next`);
@@ -504,6 +533,10 @@ async function dcaTick(bot, user, signal, price, candleTime) {
   const pos = bot.position;
   const tpPct = bot.dcaTakeProfitPct ?? cfg.takeProfitPct;
   if (pos && price >= pos.entry * (1 + tpPct / 100)) return closePosition(bot, user, price, `DCA take-profit +${tpPct}%`, signal);
+  if (pos && durationExpired(bot, pos)) return closePosition(bot, user, price, `Trade duration ${durationText(Number(bot.maxHoldMin))} expired`, signal);
+  // With a trade duration set, one trade at a time: no tranche is added to an open trade - the next buy comes only
+  // after this trade has closed (take-profit or duration).
+  if (pos && Number(bot.maxHoldMin) > 0) return;
   const every = bot.dcaEvery ?? cfg.every;
   const tranches = pos?.tranches || 0;
   const due = !bot.lastDcaCandle || (candleTime - bot.lastDcaCandle) / bot.intervalSec >= every;
@@ -550,6 +583,11 @@ async function gridTick(bot, user, price, closed, ind, regime, htfRegime) {
   if (grid && grid.lots.length && (price < grid.lower - grid.atr || GRID_KILL_REGIMES.includes(regime) || GRID_KILL_REGIMES.includes(htfRegime))) {
     return sellAll(price < grid.lower - grid.atr ? 'range breakdown' : `regime turned ${regime}`);
   }
+  // Trade duration: the grid's holdings are sold once the oldest lot has been held that long (lots bought before
+  // lot times were recorded count from the grid's build time).
+  if (grid && grid.lots.length && durationExpired(bot, { openedAt: Math.min(...grid.lots.map((l) => l.at || grid.builtAt * 1000)) })) {
+    return sellAll(`trade duration ${durationText(Number(bot.maxHoldMin))} expired`);
+  }
   if (!grid) {
     if (!settings.tradingEnabled || !GRID_REGIMES.includes(regime) || GRID_KILL_REGIMES.includes(htfRegime)) return;
     const g = buildGrid(closed, STRATEGY_LIBRARY.grid.levels);
@@ -575,7 +613,7 @@ async function gridTick(bot, user, price, closed, ind, regime, htfRegime) {
   if (settings.tradingEnabled && GRID_REGIMES.includes(regime)) {
     for (const lv of buys) {
       const { fill } = await executeOrder({ user, bot, mode: bot.mode, exchange: bot.exchange, symbol: bot.symbol, side: 'BUY', quoteAmount: grid.perLevel, reason: `Grid buy level ${lv.toFixed(4)}` });
-      grid.lots.push({ level: lv, qty: fill.qty, cost: fill.cost });
+      grid.lots.push({ level: lv, qty: fill.qty, cost: fill.cost, at: Date.now() });
       await log(bot, 'trade', `Grid buy @ ${fill.price.toFixed(4)} (level ${lv.toFixed(4)})`);
       changed = true;
     }
@@ -630,11 +668,21 @@ function positionPatch(bot, last, atr) {
   const p = bot.position;
   const patch = { highest: Math.max(p.highest ?? p.entry, last), lowest: Math.min(p.lowest ?? p.entry, last) };
   if (!p.gridLots && p.qty > 0) {
-    // Fixed take-profit %: also applies to a trade that was already open when the setting was changed.
+    // Fixed take-profit % of the trade amount (net of fees): also applies to a trade that was already open when the
+    // setting was changed.
     const tpPct = Number(bot.takeProfitPct) || 0;
     if (tpPct > 0) {
-      const tp = +(p.entry * (1 + ((p.side === 'short' ? -1 : 1) * tpPct) / 100)).toPrecision(10);
+      const tp = +priceForNetPnl(bot, p, pctAmount(p, tpPct)).toPrecision(10);
       if (tp !== p.takeProfit) patch.takeProfit = tp;
+    }
+    // Fixed stop-loss % of the trade amount: set once per value (also on an open trade); after that the trailing
+    // stop may only tighten it.
+    const slPct = Number(bot.stopLossPct) || 0;
+    if (slPct > 0 && p.slPct !== slPct) {
+      const sl = +priceForNetPnl(bot, p, -pctAmount(p, slPct)).toPrecision(10);
+      patch.stopLoss = Number(bot.stopLossUsd) > 0 ? tighterStop(p, sl, p.stopLoss) : sl;
+      patch.initialStop = patch.stopLoss;
+      patch.slPct = slPct;
     }
     // Fixed profit / loss amounts (quote currency, net of the exit fee) -> prices.
     const tpUsd = Number(bot.takeProfitUsd) || 0;
@@ -647,8 +695,8 @@ function positionPatch(bot, last, atr) {
     if (slUsd > 0 && p.slUsdNet !== slUsd) {
       const sl = +priceForNetPnl(bot, p, -slUsd).toPrecision(10);
       // A position opened before net (fee-aware) stops existed: convert its stop, but never loosen a trailed stop.
-      const migrate = p.slUsd === slUsd && p.stopLoss > 0;
-      patch.stopLoss = migrate ? (p.side === 'short' ? Math.min(p.stopLoss, sl) : Math.max(p.stopLoss, sl)) : sl;
+      const migrate = (p.slUsd === slUsd || slPct > 0) && p.stopLoss > 0;
+      patch.stopLoss = migrate ? tighterStop(p, patch.stopLoss ?? p.stopLoss, sl) : sl;
       if (!migrate) patch.initialStop = patch.stopLoss;
       patch.slUsd = slUsd;
       patch.slUsdNet = slUsd;
@@ -672,13 +720,18 @@ function exitDue(bot, px) {
   if (pos.pendingExit) return pos.pendingExit;
   if (bot.strategy === 'dca') {
     const tpPct = bot.dcaTakeProfitPct ?? STRATEGY_LIBRARY.dca.takeProfitPct;
-    return px >= pos.entry * (1 + tpPct / 100) ? `DCA take-profit +${tpPct}%` : null;
+    if (px >= pos.entry * (1 + tpPct / 100)) return `DCA take-profit +${tpPct}%`;
+    // Trade duration applies to DCA too: the whole position (all tranches) closes when it expires.
+    return durationExpired(bot, pos) ? `Trade duration ${durationText(Number(bot.maxHoldMin))} expired (${signed(openPnl(pos, px).pnl)})` : null;
   }
   const tpUsd = Number(bot.takeProfitUsd) || 0;
   const slUsd = Number(bot.stopLossUsd) || 0;
+  const tpPct = Number(bot.takeProfitPct) || 0;
+  const slPct = Number(bot.stopLossPct) || 0;
   const net = netPnl(bot, pos, px);
-  // 1. Take profit: the fixed amount (net, after the exit fee), else the price target (% or the AI's ATR target).
+  // 1. Take profit: the fixed amount or % of the trade amount (net, after the exit fee), else the price target.
   if (tpUsd > 0 && net >= tpUsd) return `Profit target +${tpUsd} reached (net ${signed(net)})`;
+  if (tpPct > 0 && net > 0 && net >= pctAmount(pos, tpPct)) return `Take-profit +${tpPct}% reached (net ${signed(net)} on a ${pos.cost.toFixed(2)} trade)`;
   if (pos.takeProfit > 0 && (short ? px <= pos.takeProfit : px >= pos.takeProfit)) return 'Take-profit hit';
   // Small profit exit: close as soon as the trade is this many % in profit net of fees, even before the target.
   const smallPct = Number(bot.smallProfitPct) || 0;
@@ -687,17 +740,24 @@ function exitDue(bot, px) {
   // 2. Stop loss: the fixed max loss always applies (even with "Close only in profit"); the price / trailing stop
   // respects "Close only in profit".
   if (slUsd > 0 && net <= -slUsd) return `Max loss ${slUsd} reached (net ${signed(net)})`;
+  // The stop-loss % the user set always applies, like the max loss amount (also with "Close only in profit").
+  if (slPct > 0 && net < 0 && net <= -pctAmount(pos, slPct)) return `Stop-loss -${slPct}% reached (net ${signed(net)} on a ${pos.cost.toFixed(2)} trade)`;
   if (pos.stopLoss > 0 && !holdAtLoss(bot, px) && (short ? px >= pos.stopLoss : px <= pos.stopLoss)) return bot.onlyProfitExit ? 'Trailing stop (profit locked)' : 'Stop-loss hit';
   // Futures: exit a day before the contract expires; the next entry uses the new front month.
   if (pos.contractExpiry && Date.now() > pos.contractExpiry - 86400e3) return 'Futures contract expiry (rolled out)';
   // 3. Trade duration = the maximum holding time: if take-profit / stop-loss did not end the trade first, it is
   // closed when the duration expires - in profit or at a loss, also with "Close only in profit" (a trade never
   // stays open indefinitely).
-  const holdMin = Number(bot.maxHoldMin) || 0;
-  if (holdMin > 0 && pos.openedAt && Date.now() - pos.openedAt >= holdMin * 60000) {
-    return `Trade duration ${durationText(holdMin)} expired${net < 0 ? ` (closed at a loss, net ${signed(net)})` : ''}`;
+  if (durationExpired(bot, pos)) {
+    return `Trade duration ${durationText(Number(bot.maxHoldMin))} expired${net < 0 ? ` (closed at a loss, net ${signed(net)})` : ` (net ${signed(net)})`}`;
   }
   return null;
+}
+
+// true when the bot has a trade duration (max holding time) and the trade has been open at least that long.
+function durationExpired(bot, pos) {
+  const holdMin = Number(bot.maxHoldMin) || 0;
+  return holdMin > 0 && pos?.openedAt > 0 && Date.now() - pos.openedAt >= holdMin * 60000;
 }
 
 // 15 -> "15 min", 60 -> "1 h", 1440 -> "1 day", 90 -> "1 h 30 min".
@@ -850,7 +910,7 @@ async function tick(botId) {
       if (!bot || bot.status !== 'running') return;
       bot.intervalSec = INTERVAL_SEC[bot.interval] || 3600;
       bot.exchange ||= 'binance';
-      if (closedNow && !bot.position) return;
+      if (closedNow && !bot.position && !bot.reenter) return;
       if (bot.position && bot.mode === 'live' && bot.strategy !== 'dca') {
         await withLock(botId, async () => {
           const fresh = await db.bots.findOne({ _id: botId });
@@ -868,7 +928,9 @@ async function tick(botId) {
     // the analysis still decides WHEN to enter (an entry needs an approved signal in exactly that direction).
     const alt = Boolean(bot.alternate) && adapter.canShort && bot.strategy !== 'dca' && bot.strategy !== 'grid';
     const needSide = alt ? requiredSide(bot) : null;
-    if (bot.lastCandleTime === lastClosed.time) return;
+    // reenter: the last trade closed on its trade duration, so the next one opens now instead of at the candle close.
+    const reenter = Boolean(bot.reenter) && !bot.position && bot.strategy !== 'grid';
+    if (bot.lastCandleTime === lastClosed.time && !reenter) return;
     let signal;
     try {
       signal = await analyze(bot.symbol, bot.interval, {
@@ -916,11 +978,29 @@ async function tick(botId) {
       const ccy = await quoteOf(bot);
       await log(bot, 'pnl', `${modeTag(bot)} OPEN ${(bot.position.side || 'long').toUpperCase()} ${bot.symbol}: entry ${bot.position.entry.toFixed(4)} -> now ${price.toFixed(4)} | if closed now (after fees) ${pnl >= 0 ? 'PROFIT' : 'LOSS'} ${signed(pnl)} ${ccy} (${signed(pct)}%) | ${totalsText(bot.stats, ccy)}`, { unrealized: pnl, pct, mode: bot.mode, totalPnl: bot.stats?.pnl || 0 });
     }
-    if (bot.strategy === 'dca') return await dcaTick(bot, user, signal, price, lastClosed.time);
+    if (reenter && tune?.blockEntry) {
+      await db.bots.update(botId, { reenter: false });
+      await log(bot, 'info', `${modeTag(bot)} Trade duration closed the last trade - no immediate new trade: Auto mode says the market is not safe now`);
+    }
+    if (bot.strategy === 'dca') {
+      if (reenter) {
+        // DCA: the next first tranche is bought now (it still skips a crashing market).
+        await db.bots.update(botId, { reenter: false, lastDcaCandle: null });
+        bot.lastDcaCandle = null;
+      }
+      return await dcaTick(bot, user, signal, price, lastClosed.time);
+    }
+    // Immediate next trade after a trade-duration close: same entry as "Trade every candle" (direction from the AI
+    // score, or the alternating sequence); the safety gates below still apply.
+    if (reenter && !tune?.blockEntry && !bot.forceTrade && bot.strategy !== 'grid') {
+      await db.bots.update(botId, { reenter: false });
+      await log(bot, 'info', `${modeTag(bot)} Trade duration closed the last trade - opening the next trade now`);
+    }
     // "Trade every candle" mode: at each candle close, sell (or cover) the open trade, then open a new one in the
     // direction the AI leans (score >= 0 long, < 0 short when shorts are allowed). Signal-quality gates are skipped;
     // the safety gates (kill switch, daily loss limit, open positions, exposure, leverage, liquidation) still apply.
-    if (bot.forceTrade && bot.strategy !== 'grid') {
+    if ((bot.forceTrade || (reenter && !tune?.blockEntry)) && bot.strategy !== 'grid') {
+      if (bot.forceTrade && reenter) await db.bots.update(botId, { reenter: false });
       if (bot.position) {
         if (holdAtLoss(bot, price)) return log(bot, 'info', `${modeTag(bot)} Candle closed but the trade is not in profit - holding ("Close only in profit" is on)`);
         await closePosition(bot, user, price, 'Trade-every-candle: candle closed', signal, { atr, regime: signal.regime?.name });
@@ -935,7 +1015,7 @@ async function tick(botId) {
       const r = await evaluateRisk(forced, { user, bot, mode: bot.mode, exchange: bot.exchange });
       const HARD = ['Kill switch', 'Daily loss limit', 'Open positions', 'Exposure', 'Leverage', 'Liquidation buffer'];
       const blocked = r.gates.filter((g) => !g.pass && HARD.includes(g.name)).map((g) => g.name);
-      if (blocked.length) return log(bot, 'warn', `${modeTag(bot)} Trade-every-candle: no new trade - blocked by safety (${blocked.join(', ')})`);
+      if (blocked.length) return log(bot, 'warn', `${modeTag(bot)} ${bot.forceTrade ? 'Trade-every-candle' : 'Next trade after duration'}: no new trade - blocked by safety (${blocked.join(', ')})`);
       const notional = r.approved ? r.position.notional : +((r.account.equity * (bot.maxPositionPct || 25)) / 100).toFixed(2);
       return await openPosition(bot, user, forced, { notional, riskPct: r.finalRiskPct, equity: r.account.equity }, closed, lastClosed.time);
     }
@@ -944,6 +1024,8 @@ async function tick(botId) {
     }
     if (risk?.approved) {
       await openPosition(bot, user, signal, { notional: risk.position.notional, riskPct: risk.finalRiskPct, equity: risk.account.equity, sizeMult: tune?.sizeMult }, closed, lastClosed.time);
+    } else if (signal.signal === 'EXIT' && bot.position && userExits(bot)) {
+      await log(bot, 'info', `${modeTag(bot)} AI exit signal ignored: this trade closes at your take-profit / stop-loss settings`);
     } else if (signal.signal === 'EXIT' && bot.position && !holdAtLoss(bot, price)) {
       await closePosition(bot, user, price, `AI exit (score ${signal.score}, ${signal.regime?.label})`, signal, { atr, regime: signal.regime?.name });
     }

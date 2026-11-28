@@ -195,7 +195,7 @@ r.post('/strategies/benchmark', wrap(async (req, res) => {
 }));
 
 // ---------- Bots ----------
-const BOT_FIELDS = ['name', 'exchange', 'symbol', 'interval', 'strategy', 'mode', 'useClaude', 'allowShort', 'threshold', 'riskPct', 'maxPositionPct', 'trailingStop', 'trailAtr', 'dailyLossLimitPct', 'dcaEvery', 'dcaTranchePct', 'dcaMaxTranches', 'dcaTakeProfitPct', 'leverage', 'maxHoldMin', 'forceTrade', 'stopAfterTrade', 'takeProfitPct', 'onlyProfitExit', 'tradeAmount', 'takeProfitUsd', 'stopLossUsd', 'alternate', 'autoMode', 'riskProfile', 'smallProfitPct'];
+const BOT_FIELDS = ['name', 'exchange', 'symbol', 'interval', 'strategy', 'mode', 'useClaude', 'allowShort', 'threshold', 'riskPct', 'maxPositionPct', 'trailingStop', 'trailAtr', 'dailyLossLimitPct', 'dcaEvery', 'dcaTranchePct', 'dcaMaxTranches', 'dcaTakeProfitPct', 'leverage', 'maxHoldMin', 'forceTrade', 'stopAfterTrade', 'takeProfitPct', 'stopLossPct', 'onlyProfitExit', 'tradeAmount', 'tradePct', 'takeProfitUsd', 'stopLossUsd', 'alternate', 'autoMode', 'riskProfile', 'smallProfitPct'];
 // Alternating BUY/SELL needs an exchange that can sell first (shorts) and a long/short strategy (not DCA or Grid).
 // Switching it on starts a new sequence at BUY; the sequence then continues from the bot's own trades (lastSide).
 function applyAlternate(bot, patch) {
@@ -207,6 +207,14 @@ function applyAlternate(bot, patch) {
   const out = { ...patch, allowShort: true };
   if (!bot.alternate && !bot.position) Object.assign(out, { lastSide: null, tradeSeq: 0 });
   return out;
+}
+// Setting a take-profit / stop-loss (as % or amount) on a bot that had none turns the trailing stop off by default,
+// so trades close at the user's exact TP / SL. A trailingStop value sent with the same request wins.
+const EXIT_KEYS = ['takeProfitPct', 'stopLossPct', 'takeProfitUsd', 'stopLossUsd'];
+const hasUserExits = (b) => EXIT_KEYS.some((k) => Number(b?.[k]) > 0);
+function trailDefault(bot, patch, body) {
+  if (body?.trailingStop !== undefined || hasUserExits(bot) || !hasUserExits({ ...bot, ...patch })) return patch;
+  return { ...patch, trailingStop: false };
 }
 const pickBot = (body, user) => {
   const out = {};
@@ -234,8 +242,10 @@ const pickBot = (body, user) => {
     const exId = out.exchange || body.exchange || 'binance';
     if (out.allowShort && !EXCHANGES[exId]?.canShort) throw bad(`${EXCHANGES[exId]?.name || exId} cannot be sold short - shorts are available on NSE forex and NSE futures`);
   }
-  ['threshold', 'riskPct', 'maxPositionPct', 'trailAtr', 'dailyLossLimitPct', 'maxHoldMin', 'takeProfitPct', 'smallProfitPct', 'tradeAmount', 'takeProfitUsd', 'stopLossUsd', 'dcaEvery', 'dcaTranchePct', 'dcaMaxTranches', 'dcaTakeProfitPct'].forEach((k) => out[k] !== undefined && (out[k] = Number(out[k])));
+  ['threshold', 'riskPct', 'maxPositionPct', 'trailAtr', 'dailyLossLimitPct', 'maxHoldMin', 'takeProfitPct', 'stopLossPct', 'tradePct', 'smallProfitPct', 'tradeAmount', 'takeProfitUsd', 'stopLossUsd', 'dcaEvery', 'dcaTranchePct', 'dcaMaxTranches', 'dcaTakeProfitPct'].forEach((k) => out[k] !== undefined && (out[k] = Number(out[k])));
   if (out.takeProfitPct !== undefined && !(out.takeProfitPct >= 0 && out.takeProfitPct <= 100)) throw bad('Take profit % must be 0-100 (0 = AI target)');
+  if (out.stopLossPct !== undefined && !(out.stopLossPct >= 0 && out.stopLossPct <= 100)) throw bad('Stop loss % must be 0-100 (0 = AI stop)');
+  if (out.tradePct !== undefined && !(out.tradePct >= 0 && out.tradePct <= 100)) throw bad('Trade size % of capital must be 0-100 (0 = off)');
   if (out.smallProfitPct !== undefined && !(out.smallProfitPct >= 0 && out.smallProfitPct <= 100)) throw bad('Small profit exit % must be 0-100 (0 = off)');
   for (const k of ['tradeAmount', 'takeProfitUsd', 'stopLossUsd']) if (out[k] !== undefined && !(out[k] >= 0)) throw bad(`${k} must be 0 or more (0 = off)`);
   // Trade duration (maximum holding time) in whole minutes: 0 = off, up to 30 days.
@@ -269,7 +279,7 @@ async function ownBot(req) {
 r.get('/bots', wrap(async (req, res) => res.json(await db.bots.find({ userId: uid(req) }, { sort: { createdAt: -1 } }))));
 
 r.post('/bots', wrap(async (req, res) => {
-  const data = applyAuto({}, applyAlternate({}, { ...BOT_DEFAULTS, ...pickBot(req.body || {}, req.user) }));
+  const data = applyAuto({}, applyAlternate({}, trailDefault({}, { ...BOT_DEFAULTS, ...pickBot(req.body || {}, req.user) }, req.body)));
   await assertBotSlot(req.user);
   if (data.mode === 'live') await assertFeature(req.user, 'liveTrading');
   if (!data.symbol) data.symbol = 'BTCUSDT';
@@ -280,7 +290,7 @@ r.post('/bots', wrap(async (req, res) => {
   await audit(uid(req), 'bot.create', { name: bot.name, mode: bot.mode, exchange: bot.exchange }, req);
   // "Start automatically" (default on): the bot begins trading on its own right away.
   if (req.body?.autoStart !== false && (await getSettings(uid(req))).tradingEnabled && !(getStrategy(bot.strategy)?.liveOnly && !hasClaude())) {
-    const started = await db.bots.update(bot._id, { status: 'running', lastCandleTime: null, pausedReason: null });
+    const started = await db.bots.update(bot._id, { status: 'running', lastCandleTime: null, pausedReason: null, reenter: false });
     startBot(bot._id);
     await audit(uid(req), 'bot.start', { name: bot.name, mode: bot.mode }, req);
     return res.json(started);
@@ -290,7 +300,7 @@ r.post('/bots', wrap(async (req, res) => {
 
 r.patch('/bots/:id', wrap(async (req, res) => {
   const bot = await ownBot(req);
-  const patch = applyAuto(bot, applyAlternate(bot, pickBot(req.body || {}, req.user)));
+  const patch = applyAuto(bot, applyAlternate(bot, trailDefault(bot, pickBot(req.body || {}, req.user), req.body)));
   if (patch.mode === 'live') await assertFeature(req.user, 'liveTrading');
   if (bot.position && ['symbol', 'mode', 'exchange', 'strategy'].some((k) => patch[k] !== undefined && patch[k] !== bot[k])) throw bad('Close the open position before changing symbol, mode, exchange or strategy');
   res.json(await db.bots.update(bot._id, patch));
@@ -312,7 +322,7 @@ r.post('/bots/:id/start', wrap(async (req, res) => {
   if (bot.mode === 'live') await assertFeature(req.user, 'liveTrading');
   const st = getStrategy(bot.strategy);
   if (st?.liveOnly && !hasClaude()) throw bad('This strategy needs ANTHROPIC_API_KEY on the server');
-  const updated = await db.bots.update(bot._id, { status: 'running', lastCandleTime: null, pausedReason: null });
+  const updated = await db.bots.update(bot._id, { status: 'running', lastCandleTime: null, pausedReason: null, reenter: false });
   startBot(bot._id);
   await audit(uid(req), 'bot.start', { name: bot.name, mode: bot.mode }, req);
   res.json(updated);

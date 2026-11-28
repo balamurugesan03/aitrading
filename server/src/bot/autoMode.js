@@ -43,7 +43,7 @@ export function autoBotConfig(riskProfile, exchange = {}) {
     allowShort: Boolean(p.shorts && exchange.canShort), leverage: p.leverage,
     // Off in auto mode: these are the settings that confuse beginners or can leave a trade stuck.
     useClaude: false, forceTrade: false, stopAfterTrade: false, onlyProfitExit: false, alternate: false,
-    takeProfitPct: 0, takeProfitUsd: 0, stopLossUsd: 0,
+    takeProfitPct: 0, stopLossPct: 0, tradePct: 0, takeProfitUsd: 0, stopLossUsd: 0,
   };
 }
 

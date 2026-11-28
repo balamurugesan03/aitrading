@@ -10,9 +10,15 @@ import { fmtPrice, fmtMoney, fmtPct, fmtQty, ago, tone, baseOf, quoteOf, FX_PAIR
 const DEFAULTS = {
   // EMA Trend on 4h was the only strategy profitable on train, validation and out-of-sample data (2020-2026).
   name: '', autoStart: true, symbol: 'BTCUSDT', interval: '4h', strategy: 'ema_trend', mode: 'paper', useClaude: false,
-  threshold: 30, riskPct: 1, maxPositionPct: 25, maxHoldMin: 0, forceTrade: false, stopAfterTrade: false, takeProfitPct: 0, onlyProfitExit: false, tradeAmount: 0, takeProfitUsd: 0, stopLossUsd: 0, trailingStop: true, trailAtr: 2.5, dailyLossLimitPct: 5,
+  threshold: 30, riskPct: 1, maxPositionPct: 25, maxHoldMin: 0, forceTrade: false, stopAfterTrade: false, takeProfitPct: 0, stopLossPct: 0, onlyProfitExit: false, tradeAmount: 0, tradePct: 0, takeProfitUsd: 0, stopLossUsd: 0, trailingStop: true, trailAtr: 2.5, dailyLossLimitPct: 5,
   dcaEvery: 24, dcaTranchePct: 5, dcaMaxTranches: 6, dcaTakeProfitPct: 4, riskProfile: 'balanced',
 };
+
+// The user's own exits: when any is set, the trailing stop defaults to off.
+// Quick picks for the trade duration (any whole number of minutes can also be typed in).
+const DURATION_PRESETS = [{ value: 0, label: 'Off' }, { value: 1, label: '1m' }, { value: 5, label: '5m' }, { value: 15, label: '15m' }, { value: 30, label: '30m' }, { value: 60, label: '1h' }, { value: 240, label: '4h' }, { value: 1440, label: '1d' }];
+const EXIT_KEYS = ['takeProfitPct', 'stopLossPct', 'takeProfitUsd', 'stopLossUsd'];
+const hasUserExits = (b) => EXIT_KEYS.some((k) => Number(b?.[k]) > 0);
 
 // Auto mode risk levels (the server's bot/autoMode.js holds the actual settings).
 const AUTO_PAPER_TRADES = 10;
@@ -62,7 +68,17 @@ function BotForm({ initial, onClose, onSaved }) {
   const [f, setF] = useState(() => ({ ...DEFAULTS, exchange, ...initial, autoMode: initial?._id ? Boolean(initial.autoMode) : initial?.autoMode ?? true }));
   const exInfo = (status?.exchanges || []).find((e) => e.id === f.exchange);
   const [busy, setBusy] = useState(false);
-  const set = (k) => (v) => setF((s) => ({ ...s, [k]: v?.target ? v.target.value : v }));
+  // Setting a take-profit / stop-loss turns the trailing stop off (it would close trades before the user's exact
+  // TP / SL), unless the user has chosen the trailing stop themselves in this form.
+  const [trailTouched, setTrailTouched] = useState(false);
+  const set = (k) => (v) => {
+    if (k === 'trailingStop') setTrailTouched(true);
+    setF((s) => {
+      const next = { ...s, [k]: v?.target ? v.target.value : v };
+      if (EXIT_KEYS.includes(k) && !trailTouched && !hasUserExits(s) && hasUserExits(next)) next.trailingStop = false;
+      return next;
+    });
+  };
   const strat = lib?.strategies.find((s) => s.id === f.strategy);
   const fx = exInfo?.market === 'forex';
   const stocks = exInfo?.market === 'stocks';
@@ -176,6 +192,10 @@ function BotForm({ initial, onClose, onSaved }) {
               <Field label="Tranche size (% of equity)"><input className="input mono" type="number" value={f.dcaTranchePct} onChange={set('dcaTranchePct')} /></Field>
               <Field label="Max tranches"><input className="input mono" type="number" value={f.dcaMaxTranches} onChange={set('dcaMaxTranches')} /></Field>
               <Field label="Take profit on avg cost (%)"><input className="input mono" type="number" value={f.dcaTakeProfitPct} onChange={set('dcaTakeProfitPct')} /></Field>
+              <Field label="Trade duration (min)" hint={Number(f.maxHoldMin) > 0 ? `The trade closes after ${fmtDuration(Number(f.maxHoldMin))}, profit or loss. No extra tranches while it is open: the next buy comes right after it closes.` : 'Max holding time · 0 = off (tranches keep adding until the take-profit)'}>
+                <input className="input mono" type="number" min="0" max="43200" step="1" value={f.maxHoldMin ?? 0} onChange={set('maxHoldMin')} />
+                <Seg value={Number(f.maxHoldMin) || 0} onChange={(v) => set('maxHoldMin')(v)} options={DURATION_PRESETS} />
+              </Field>
             </div>
           ) : (
             <>
@@ -237,13 +257,22 @@ function BotForm({ initial, onClose, onSaved }) {
                 <Field label="Trailing ATR ×" hint="Trailing stop distance"><input className="input mono" type="number" step="0.1" value={f.trailAtr} onChange={set('trailAtr')} /></Field>
                 <Field label="Trailing stop"><div style={{ paddingTop: 6 }}><Switch checked={f.trailingStop} onChange={set('trailingStop')} /></div></Field>
                 <Field label="Trade amount" hint="Fixed size per trade, e.g. 100 · 0 = auto"><input className="input mono" type="number" min="0" step="1" value={f.tradeAmount ?? 0} onChange={set('tradeAmount')} /></Field>
+                <Field label="Trade size % of capital" hint={Number(f.tradeAmount) > 0 ? 'Not used: the fixed trade amount is set' : 'Each trade uses N% of your capital, e.g. 20 · 0 = auto'}><input className="input mono" type="number" min="0" max="100" step="1" value={f.tradePct ?? 0} onChange={set('tradePct')} /></Field>
                 <Field label="Profit target (amount)" hint="Close at +N profit, e.g. 10 · 0 = off"><input className="input mono" type="number" min="0" step="0.1" value={f.takeProfitUsd ?? 0} onChange={set('takeProfitUsd')} /></Field>
                 <Field label="Max loss (amount)" hint="Close at -N loss, e.g. 5 · 0 = off"><input className="input mono" type="number" min="0" step="0.1" value={f.stopLossUsd ?? 0} onChange={set('stopLossUsd')} /></Field>
-                <Field label="Take profit %" hint="Sell at +N% profit · 0 = AI target"><input className="input mono" type="number" min="0" step="0.1" value={f.takeProfitPct ?? 0} onChange={set('takeProfitPct')} /></Field>
+                <Field label="Take profit %" hint="Close at +N% of the trade amount, after fees (100 trade, 10% = +10) · 0 = AI target"><input className="input mono" type="number" min="0" max="100" step="0.1" value={f.takeProfitPct ?? 0} onChange={set('takeProfitPct')} /></Field>
+                <Field label="Stop loss %" hint="Close at -N% of the trade amount, after fees (100 trade, 5% = -5) · 0 = AI stop"><input className="input mono" type="number" min="0" max="100" step="0.1" value={f.stopLossPct ?? 0} onChange={set('stopLossPct')} /></Field>
                 <Field label="Small profit exit %" hint="Close as soon as the trade is +N% in profit after fees, even before the target · 0 = off"><input className="input mono" type="number" min="0" step="0.1" value={f.smallProfitPct ?? 0} onChange={set('smallProfitPct')} /></Field>
-                <Field label="Trade duration (min)" hint={Number(f.maxHoldMin) > 0 ? `Max holding time ${fmtDuration(Number(f.maxHoldMin))}: closed at expiry, profit or loss, unless TP / SL closed it first` : 'Max holding time · 0 = off (no time limit)'}>
+                {(Number(f.takeProfitPct) > 0 || Number(f.stopLossPct) > 0 || Number(f.takeProfitUsd) > 0 || Number(f.stopLossUsd) > 0) && (
+                  <div className="alert info tiny" style={{ gridColumn: '1 / -1' }}>
+                    Your take-profit / stop-loss settings close the trade automatically; the AI exit signal will not close it early.
+                    {f.trailingStop ? ' The trailing stop is on, so it can still close a trade earlier once the price has moved in your favour. Turn it off to close only at your exact TP / SL.' : ' The trailing stop is off, so the trade closes at your exact TP / SL.'}
+                    {Number(f.smallProfitPct) > 0 && ' The small profit exit is on and can close before the take-profit.'}
+                  </div>
+                )}
+                <Field label="Trade duration (min)" hint={Number(f.maxHoldMin) > 0 ? `Max holding time ${fmtDuration(Number(f.maxHoldMin))}: closed at expiry, profit or loss, unless TP / SL closed it first. The next trade opens right away after a duration close` : 'Max holding time · 0 = off (no time limit)'}>
                   <input className="input mono" type="number" min="0" max="43200" step="1" value={f.maxHoldMin ?? 0} onChange={set('maxHoldMin')} />
-                  <Seg value={Number(f.maxHoldMin) || 0} onChange={(v) => set('maxHoldMin')(v)} options={[{ value: 0, label: 'Off' }, { value: 15, label: '15m' }, { value: 60, label: '1h' }, { value: 240, label: '4h' }, { value: 1440, label: '1d' }]} />
+                  <Seg value={Number(f.maxHoldMin) || 0} onChange={(v) => set('maxHoldMin')(v)} options={DURATION_PRESETS} />
                 </Field>
               </div>
             </>
@@ -344,9 +373,10 @@ function BotCard({ bot, price, live, onChange, onSelect, selected }) {
             <span>Size</span><span>{fmtQty(pos.qty)} {baseOf(bot.symbol)}</span>
             <span>Avg entry</span><span>{fmtPrice(pos.entry)}</span>
             {bot.stopLossUsd > 0 && <><span>Max loss</span><span className="down">-{bot.stopLossUsd} (closes here)</span></>}
-            {bot.onlyProfitExit && !(bot.stopLossUsd > 0) && <><span>Stop-loss</span><span className="muted">Off at a loss (close only in profit)</span></>}
+            {bot.stopLossPct > 0 && <><span>Stop-loss %</span><span className="down">-{bot.stopLossPct}% = -{((pos.cost || 0) * bot.stopLossPct / 100).toFixed(2)} after fees</span></>}
+            {bot.onlyProfitExit && !(bot.stopLossUsd > 0) && !(bot.stopLossPct > 0) && <><span>Stop-loss</span><span className="muted">Off at a loss (close only in profit)</span></>}
             {pos.stopLoss > 0 && <><span>Stop-loss {bot.trailingStop && '(trailing)'}</span><span className="down">{fmtPrice(pos.stopLoss)}</span></>}
-            <span>Take-profit {bot.takeProfitUsd > 0 ? `(+${bot.takeProfitUsd})` : bot.takeProfitPct > 0 ? `(+${bot.takeProfitPct}%)` : '(AI target)'}</span><span className="up">{fmtPrice(pos.takeProfit)}</span>
+            <span>Take-profit {bot.takeProfitUsd > 0 ? `(+${bot.takeProfitUsd})` : bot.takeProfitPct > 0 ? `(+${bot.takeProfitPct}% = +${((pos.cost || 0) * bot.takeProfitPct / 100).toFixed(2)} after fees)` : '(AI target)'}</span><span className="up">{fmtPrice(pos.takeProfit)}</span>
             {bot.smallProfitPct > 0 && <><span>Small profit exit</span><span className="up">closes at +{bot.smallProfitPct}% after fees</span></>}
             {bot.maxHoldMin > 0 && pos.openedAt && <><span>Trade duration ({fmtDuration(bot.maxHoldMin)})</span><span>{durationLeft(pos.openedAt, bot.maxHoldMin)} left</span></>}
             {pos.riskPct && <><span>Risk engine size</span><span>{pos.riskPct}% risk</span></>}

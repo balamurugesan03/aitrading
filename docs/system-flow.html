@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VelocityX: System Flow, Modules and Strategies</title>
+<style>
+  @page { size: A4; margin: 16mm 14mm 18mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Arial, sans-serif; color: #1c2430; font-size: 10.5pt; line-height: 1.5; margin: 0; }
+  h1 { font-size: 26pt; margin: 0 0 6px; color: #0f2747; }
+  h2 { font-size: 16pt; color: #0f2747; border-bottom: 2px solid #2f8cff; padding-bottom: 4px; margin: 26px 0 10px; page-break-after: avoid; }
+  h3 { font-size: 12pt; color: #16406f; margin: 16px 0 6px; page-break-after: avoid; }
+  p { margin: 4px 0 8px; }
+  .chapter { page-break-before: always; }
+  .cover { height: 250mm; display: flex; flex-direction: column; justify-content: center; }
+  .cover .sub { font-size: 13pt; color: #4a5a70; margin-bottom: 30px; }
+  .cover .meta { color: #6b7a90; font-size: 10pt; }
+  .toc li { margin: 3px 0; }
+  table { width: 100%; border-collapse: collapse; margin: 6px 0 12px; font-size: 9.5pt; page-break-inside: auto; }
+  tr { page-break-inside: avoid; }
+  th { background: #eaf2fd; color: #0f2747; text-align: left; padding: 5px 7px; border: 1px solid #c9d8ec; }
+  td { padding: 5px 7px; border: 1px solid #dbe4ef; vertical-align: top; }
+  code { font-family: Consolas, monospace; font-size: 9pt; background: #f2f5f9; padding: 0 3px; border-radius: 3px; }
+  .note { background: #fff7e6; border-left: 4px solid #f5a524; padding: 8px 10px; margin: 8px 0; font-size: 9.5pt; page-break-inside: avoid; }
+  .info { background: #eef6ff; border-left: 4px solid #2f8cff; padding: 8px 10px; margin: 8px 0; font-size: 9.5pt; page-break-inside: avoid; }
+  /* Flow diagrams */
+  .flow { display: flex; flex-direction: column; align-items: center; margin: 10px 0 14px; page-break-inside: avoid; }
+  .step { width: 88%; border: 1.5px solid #2f8cff; background: #f5f9ff; border-radius: 8px; padding: 6px 10px; font-size: 9.5pt; }
+  .step b { color: #0f2747; }
+  .step.dec { border-color: #f5a524; background: #fffaf0; }
+  .step.end { border-color: #18a058; background: #effaf3; }
+  .step.stop { border-color: #d64545; background: #fdf1f1; }
+  .arrow { color: #2f8cff; font-size: 13pt; line-height: 1; margin: 1px 0; }
+  .row { display: flex; gap: 8px; width: 88%; }
+  .row .step { width: auto; flex: 1; }
+  .arch { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; page-break-inside: avoid; }
+  .box { border: 1.5px solid #9db8dc; border-radius: 8px; padding: 8px; background: #f8fbff; font-size: 9pt; }
+  .box h4 { margin: 0 0 4px; font-size: 10pt; color: #16406f; }
+  .pill { display: inline-block; padding: 0 6px; border-radius: 10px; background: #eaf2fd; color: #16406f; font-size: 8.5pt; margin: 1px; }
+  ol, ul { margin: 4px 0 8px; padding-left: 20px; }
+  li { margin: 2px 0; }
+</style>
+</head>
+<body>
+
+<!-- ============ COVER ============ -->
+<div class="cover">
+  <h1>VelocityX Trading 3.0</h1>
+  <div class="sub">System flow, modules and strategies: how every part of the AI trading bot runs, from market data to closed trade</div>
+  <div class="meta">Technical reference · built from the source code (server/src, client/src)<br>Version date: 29 November 2026</div>
+  <div class="info" style="margin-top:30px">
+    <b>Contents</b>
+    <ol class="toc">
+      <li>Platform overview and architecture</li>
+      <li>Module map (server and client)</li>
+      <li>Flow 1: Bot life cycle (the two loops)</li>
+      <li>Flow 2: AI signal pipeline</li>
+      <li>Flow 3: Dynamic risk engine (sizing and gates)</li>
+      <li>Flow 4: Order execution (paper and live)</li>
+      <li>Flow 5: Position guard and exits (TP, SL, trade duration)</li>
+      <li>Flow 6: Bot modes (Auto mode, Trade every candle, Alternate, Close only in profit)</li>
+      <li>Strategies: the full library, market regimes, DCA, Grid, custom</li>
+      <li>Options module</li>
+      <li>Backtest Lab</li>
+      <li>Learning loop, trade journal, model registry</li>
+      <li>Scanner, portfolio, news, copy trading, marketplace</li>
+      <li>Safety and emergency protection</li>
+      <li>Exchanges and markets</li>
+      <li>Bot settings reference</li>
+    </ol>
+  </div>
+</div>
+
+<!-- ============ 1. OVERVIEW ============ -->
+<div class="chapter">
+<h2>1. Platform overview and architecture</h2>
+<p>VelocityX is a multi-exchange AI trading platform for crypto (spot and USD-M perpetual futures) and Indian markets through Zerodha: NSE forex (INR currency futures), NSE stocks, NSE index and stock futures, and NIFTY / BANKNIFTY options. It is a MERN-style app: a React (Vite) client, a Node.js / Express server, and MongoDB (or a local JSON file store when no <code>MONGO_URI</code> is set).</p>
+
+<div class="arch">
+  <div class="box"><h4>Client (React PWA)</h4>Dashboard, Terminal, Bots, Scanner, Backtest, Strategies, Risk, Portfolio, Journal, Learning, Options, Copy, Marketplace, Settings, Admin, Super Admin. Installable on phones.</div>
+  <div class="box"><h4>Server (Node / Express)</h4>REST API + WebSocket events. AI engine, risk engine, bot engine, paper broker, backtester, options service, learning loop, notifications.</div>
+  <div class="box"><h4>Storage</h4>MongoDB (production) or <code>server/data/db.json</code>. Exchange keys encrypted with AES-256-GCM using <code>MASTER_KEY</code>.</div>
+  <div class="box"><h4>Exchanges</h4>Binance spot, Binance USD-M futures, Bybit, OKX, Kraken, Coinbase, Zerodha (forex, stocks, futures, options).</div>
+  <div class="box"><h4>AI services</h4>Built-in models (indicators, neural net, regimes, order flow). Optional Claude for trade review / veto, news NLP, journal coaching and the assistant.</div>
+  <div class="box"><h4>Alerts</h4>In-app bell, browser notifications, Telegram.</div>
+</div>
+
+<h3>The end-to-end flow in one picture</h3>
+<div class="flow">
+  <div class="step"><b>Market data</b>: candles, order book, recent trades, futures positioning, news, fear &amp; greed</div><div class="arrow">▼</div>
+  <div class="step"><b>Feature engineering</b>: indicators (EMA, RSI, MACD, ATR, Bollinger, ADX...), higher-timeframe candles, volume delta</div><div class="arrow">▼</div>
+  <div class="step"><b>Models</b>: Trend, Momentum, Mean Reversion, Volatility, Regime, Order Flow, Patterns, Neural Net, Sentiment, Higher Timeframe</div><div class="arrow">▼</div>
+  <div class="step"><b>Regime detection → strategy selection</b> (AI Adaptive picks the strategy that fits the market)</div><div class="arrow">▼</div>
+  <div class="step"><b>Meta score → calibrated probability</b> (from this coin's own history) → expected return, risk, R:R, quality grade A-D</div><div class="arrow">▼</div>
+  <div class="step dec"><b>Optional Claude review</b> (can veto a trade)</div><div class="arrow">▼</div>
+  <div class="step dec"><b>Dynamic Risk Engine</b>: position size + hard safety gates → APPROVED / REJECTED</div><div class="arrow">▼</div>
+  <div class="step"><b>Execution</b>: paper (simulated on the live order book) or live exchange order; exchange-side stop-loss</div><div class="arrow">▼</div>
+  <div class="step"><b>Position guard</b> (every 2 s): take-profit, stop-loss, trailing stop, max loss, trade duration</div><div class="arrow">▼</div>
+  <div class="step end"><b>Trade journal → learning loop</b>: every closed trade is analysed and feeds the model registry</div>
+</div>
+</div>
+
+<!-- ============ 2. MODULE MAP ============ -->
+<div class="chapter">
+<h2>2. Module map</h2>
+<h3>Server: <code>server/src</code></h3>
+<table>
+<tr><th style="width:24%">Folder / file</th><th>What it does</th></tr>
+<tr><td><code>index.js, http.js, config.js</code></td><td>App start-up, Express setup, security headers, WebSocket, environment configuration, graceful shutdown.</td></tr>
+<tr><td colspan="2"><b>ai/: the intelligence layer</b></td></tr>
+<tr><td><code>analyzer.js</code></td><td>AI Signal Engine 2.0. Runs the whole pipeline and returns LONG / SHORT / WAIT / EXIT with probability, expected return, risk, R:R, stop, target and quality grade.</td></tr>
+<tr><td><code>indicators.js, technical.js</code></td><td>Indicator maths (EMA, RSI, MACD, ATR, Bollinger, Stochastic, ADX, OBV) and rule-based trend / momentum / mean-reversion scores.</td></tr>
+<tr><td><code>models.js</code></td><td>Candle model layer: runs every model at a candle, builds higher-timeframe candles without look-ahead.</td></tr>
+<tr><td><code>regime.js</code></td><td>Labels the market: Bull Trend, Bear Trend, Sideways, High / Low Volatility, Breakout, Breakdown, Panic.</td></tr>
+<tr><td><code>strategies.js, rules.js</code></td><td>Strategy library (weights, stop / target, allowed regimes), adaptive playbook, custom strategies, rule strategies (EMA cross).</td></tr>
+<tr><td><code>mlModel.js</code></td><td>Neural network (MLP) + logistic regression ensemble predicting an up-move N candles ahead.</td></tr>
+<tr><td><code>patterns.js</code></td><td>Candlestick patterns and support / resistance levels.</td></tr>
+<tr><td><code>orderflow.js</code></td><td>Live order book: imbalance, spread, depth, large orders, walls, absorption, spoofing.</td></tr>
+<tr><td><code>futures.js</code></td><td>Open interest, funding, long/short ratios, basis, liquidations, squeeze risk.</td></tr>
+<tr><td><code>news.js, sentiment.js</code></td><td>RSS news → sentiment / impact (Claude or keyword fallback); Crypto Fear &amp; Greed index.</td></tr>
+<tr><td><code>claude.js</code></td><td>Optional Claude review of strong signals (can veto), structured decisions.</td></tr>
+<tr><td><code>scanner.js</code></td><td>AI Scanner: 50-150 coins → liquidity → volatility → regime → score → top 10 setups.</td></tr>
+<tr><td><code>portfolio.js</code></td><td>Valuation, exposure, correlation, volatility, risk level, concentration warnings.</td></tr>
+<tr><td><code>journal.js</code></td><td>Trade journal: entry / exit context, per-trade review, pattern mining of losses.</td></tr>
+<tr><td><code>modelRegistry.js</code></td><td>Learning loop: forward-evaluates signals, live calibration, candidate → paper → production models with human approval.</td></tr>
+<tr><td colspan="2"><b>bot/: trading engine</b></td></tr>
+<tr><td><code>engine.js</code></td><td>Bot engine: candle loop, position guard, open / close positions, DCA, Grid, live exchange stops, reconciliation, kill switch.</td></tr>
+<tr><td><code>riskEngine.js, risk.js</code></td><td>Dynamic Risk Engine (risk steps, gates, sizing); trailing-stop helpers.</td></tr>
+<tr><td><code>paperBroker.js</code></td><td>Paper trading: fills on the live order book with spread, impact, partial fills, latency, rejections, fees; perps with margin, funding, liquidation.</td></tr>
+<tr><td><code>safety.js</code></td><td>Per-user risk settings, kill switch, platform halt, exchange health, abnormal-price and stale-data guards, duplicate-order cooldown.</td></tr>
+<tr><td><code>autoMode.js</code></td><td>Beginner Auto mode: risk profiles (Safe, Balanced, Aggressive) and per-candle market adaptation.</td></tr>
+<tr><td><code>copyEngine.js</code></td><td>Copy trading: followers mirror a leader bot, sized to their own equity.</td></tr>
+<tr><td><code>grid.js</code></td><td>Grid building and grid buy / sell level logic.</td></tr>
+<tr><td colspan="2"><b>Other server modules</b></td></tr>
+<tr><td><code>backtest/backtester.js</code></td><td>Backtest Lab: multi-coin / multi-timeframe, train / validation / out-of-sample split, walk-forward, Monte Carlo, optimiser, costs.</td></tr>
+<tr><td><code>options/</code></td><td>Options chain, pricing and greeks, option strategies, defined-risk checks, option bots.</td></tr>
+<tr><td><code>exchange/</code></td><td>One adapter per exchange (Binance, Binance perps, Bybit, OKX, Kraken, Coinbase, Zerodha forex / stocks / futures / options).</td></tr>
+<tr><td><code>routes/</code></td><td>REST API: <code>api.js</code> (bots, trading, signals, backtests), <code>auth.js</code>, <code>brokers.js</code>, <code>options.js</code>, <code>social.js</code> (copy, marketplace), <code>admin.js</code>, <code>superadmin.js</code>.</td></tr>
+<tr><td><code>auth/, billing/, db/, notify.js</code></td><td>Login, 2FA, API keys, encryption; subscription plans; database layer; notifications (in-app, browser, Telegram).</td></tr>
+</table>
+
+<h3>Client: <code>client/src/pages</code></h3>
+<table>
+<tr><th style="width:24%">Page</th><th>Purpose</th></tr>
+<tr><td>Dashboard / Home</td><td>Account summary, running trades, trading status, latest signals.</td></tr>
+<tr><td>Terminal</td><td>Chart, AI signal panel, manual buy / sell / short / cover.</td></tr>
+<tr><td>Bots</td><td>Create and manage bots: strategy, mode, risk settings, TP / SL, trade duration, logs.</td></tr>
+<tr><td>Scanner, Intel</td><td>Top AI setups across many coins; order flow, futures and news intelligence.</td></tr>
+<tr><td>Backtest, Strategies, Marketplace</td><td>Test strategies on history, build custom strategies, publish / install strategies.</td></tr>
+<tr><td>Risk, Portfolio, History, Journal, Learning</td><td>Risk limits and kill switch, holdings and exposure, trade history, trade reviews, model performance.</td></tr>
+<tr><td>Options, Copy, Assistant</td><td>NSE options trading and option bots, copy trading, Claude assistant.</td></tr>
+<tr><td>Account, Settings, Admin, SuperAdmin, ApiDocs</td><td>Exchange connections, 2FA, preferences, admin panel, subscriptions, developer API.</td></tr>
+</table>
+</div>
+
+<!-- ============ 3. BOT LIFE CYCLE ============ -->
+<div class="chapter">
+<h2>3. Flow 1: Bot life cycle (the two loops)</h2>
+<p>When a bot is started, the engine runs <b>two independent loops</b> for it. The <b>candle loop</b> decides when to enter. The <b>position guard</b> protects an open trade on the live price, on any timeframe.</p>
+
+<div class="flow">
+  <div class="step"><b>Create bot</b> (Bots page or API): symbol, exchange, timeframe, strategy, paper / live, risk settings. Settings are validated on the server.</div><div class="arrow">▼</div>
+  <div class="step"><b>Start</b>: <code>startBot()</code> starts the candle loop (every 5 s) and the position guard (every 2 s; 5 s on NSE because of rate limits)</div>
+</div>
+
+<div class="row" style="width:100%; gap:12px; page-break-inside: avoid;">
+  <div style="flex:1">
+    <h3>Candle loop (every 5 s)</h3>
+    <div class="flow" style="margin:0">
+      <div class="step" style="width:100%">Checks: bot running, account not suspended, exchange reachable, market open (NSE hours)</div><div class="arrow">▼</div>
+      <div class="step" style="width:100%">Fetch 500 candles, compute indicators and ATR</div><div class="arrow">▼</div>
+      <div class="step stop" style="width:100%">Stale data or abnormal price? → skip this tick</div><div class="arrow">▼</div>
+      <div class="step" style="width:100%">Grid bots: grid logic on every tick</div><div class="arrow">▼</div>
+      <div class="step" style="width:100%">Perps: settle funding / liquidation. Live: reconcile the position with the exchange</div><div class="arrow">▼</div>
+      <div class="step" style="width:100%">Run one guard pass; keep the exchange stop in sync</div><div class="arrow">▼</div>
+      <div class="step dec" style="width:100%">New candle closed? (or immediate re-entry after a trade-duration close). If not: wait</div><div class="arrow">▼</div>
+      <div class="step" style="width:100%"><b>AI analysis</b> (Flow 2) → <b>Risk engine</b> (Flow 3)</div><div class="arrow">▼</div>
+      <div class="step end" style="width:100%">APPROVED → open trade (Flow 4). EXIT signal → close (unless the user set their own TP / SL)</div>
+    </div>
+  </div>
+  <div style="flex:1">
+    <h3>Position guard (every 2 s)</h3>
+    <div class="flow" style="margin:0">
+      <div class="step" style="width:100%">Only when the bot holds a position</div><div class="arrow">▼</div>
+      <div class="step" style="width:100%">Get the live quote: bid for a long, ask for a short (top of the book; shared per symbol for 1 s)</div><div class="arrow">▼</div>
+      <div class="step stop" style="width:100%">Abnormal price? → no exit on this quote</div><div class="arrow">▼</div>
+      <div class="step" style="width:100%">Update the position: highest / lowest price, TP / SL prices from %, amounts, trailing stop</div><div class="arrow">▼</div>
+      <div class="step" style="width:100%">Compute net P&amp;L after the exit fee (the same number shown on screen)</div><div class="arrow">▼</div>
+      <div class="step dec" style="width:100%">Is an exit due? (Flow 5 priority list)</div><div class="arrow">▼</div>
+      <div class="step end" style="width:100%">Yes → close the position under the bot lock (no double orders)</div>
+    </div>
+  </div>
+</div>
+
+<div class="info">Both loops use a per-bot <b>lock</b> and re-read the bot's latest state before every order, so a trade can never be opened twice or closed twice. Bots stay "running" in the database during a server restart and resume automatically.</div>
+</div>
+
+<!-- ============ 4. AI PIPELINE ============ -->
+<div class="chapter">
+<h2>4. Flow 2: AI signal pipeline (<code>ai/analyzer.js</code>)</h2>
+<p>Runs once per closed candle for each bot. It is also used by the Terminal signal panel and the Scanner.</p>
+<div class="flow">
+  <div class="step"><b>1. Closed candles only.</b> The analysis never looks at the forming candle; the live price comes from it separately.</div><div class="arrow">▼</div>
+  <div class="step"><b>2. Context.</b> Indicators, higher-timeframe candles (e.g. 15m → 4h, 1h → 4h, 4h → 1d) built only from fully closed candles.</div><div class="arrow">▼</div>
+  <div class="step"><b>3. Models.</b> Each returns a score from -100 to +100 with reasons:
+    <span class="pill">Trend</span><span class="pill">Momentum</span><span class="pill">Mean Reversion</span><span class="pill">Volatility</span><span class="pill">Regime</span><span class="pill">Order Flow</span><span class="pill">Patterns</span><span class="pill">Neural Net</span><span class="pill">Sentiment</span><span class="pill">Higher Timeframe</span></div><div class="arrow">▼</div>
+  <div class="step"><b>4. Live intelligence</b> (crypto): order book, futures positioning, news, fear &amp; greed. Forex and NSE skip the crypto-only inputs; the macro calendar still applies.</div><div class="arrow">▼</div>
+  <div class="step"><b>5. Regime → strategy.</b> The regime is detected; AI Adaptive picks the strategy from the playbook (section 9). Bear Trend / Breakdown / Panic = stand aside.</div><div class="arrow">▼</div>
+  <div class="step"><b>6. Meta score.</b> The weighted average of the model scores with the chosen strategy's weights (plus 15% higher timeframe).</div><div class="arrow">▼</div>
+  <div class="step"><b>7. Calibrated probability.</b> Every past candle of this coin is scored the same way: "of past setups that scored like this, how many reached take-profit before stop?" Shorts are calibrated separately. Rule strategies replay their rule over up to 3,000 candles.</div><div class="arrow">▼</div>
+  <div class="step dec"><b>8. Claude (optional).</b> Reviews strong signals with the full dossier; can veto.</div><div class="arrow">▼</div>
+  <div class="step"><b>9. Trade geometry.</b> Stop = price − SL × ATR, target = price + TP × ATR (strategy multipliers). Expected return after round-trip costs, expected risk, R:R, edge per trade (R).</div><div class="arrow">▼</div>
+  <div class="step"><b>10. Quality grade A-D</b> from the edge, the number of past samples and regime alignment.</div><div class="arrow">▼</div>
+  <div class="step end"><b>11. Decision</b>: LONG, SHORT (exchanges that can sell first, bot opted in), WAIT, or EXIT (for an open trade), blocked by strategy / regime rules.</div>
+</div>
+</div>
+
+<!-- ============ 5. RISK ENGINE ============ -->
+<div class="chapter">
+<h2>5. Flow 3: Dynamic risk engine (<code>bot/riskEngine.js</code>)</h2>
+<p>Every entry signal goes through the risk engine. It decides the <b>risk per trade</b>, the <b>position size</b>, and whether all <b>hard gates</b> pass.</p>
+<h3>Step A: risk % per trade</h3>
+<table>
+<tr><th>Step</th><th>Effect</th></tr>
+<tr><td>Base risk</td><td>The bot's Base risk % (default 1% of equity).</td></tr>
+<tr><td>Volatility</td><td>ATR above the 95th percentile ×0.25, above the 80th ×0.5.</td></tr>
+<tr><td>Drawdown</td><td>Account below its peak: &gt;5% ×0.75, &gt;10% ×0.5, &gt;15% ×0.25, at the halt level ×0.</td></tr>
+<tr><td>Strategy performance</td><td>Profit factor over the last 10+ trades: &lt;0.8 disables, &lt;1 halves; 3 losses in a row halves.</td></tr>
+<tr><td>Market regime</td><td>Bull 1, Sideways / Low Vol / Breakout 0.75, High Vol 0.5, Bear 0.25, Breakdown / Panic 0.</td></tr>
+<tr><td>News, macro calendar</td><td>News risk multiplier; CPI / FOMC / NFP events reduce risk.</td></tr>
+<tr><td>Funding, futures</td><td>Perps paying high funding against the trade ×0.5-0.75; squeeze risk ×0.75.</td></tr>
+<tr><td>Signal quality</td><td>Grade factor (A highest, D lowest).</td></tr>
+<tr><td>Cap</td><td>Never above base × 1.25 or the max risk % (default 2%).</td></tr>
+</table>
+<h3>Step B: hard gates (all must pass)</h3>
+<p><span class="pill">Kill switch</span><span class="pill">Signal is LONG/SHORT</span><span class="pill">Expected return &gt; 0 after costs</span><span class="pill">R:R ≥ 1.2</span><span class="pill">Quality ≥ C</span><span class="pill">Risk budget &gt; 0</span><span class="pill">Daily loss limit</span><span class="pill">Open positions ≤ 5</span><span class="pill">Correlation</span><span class="pill">Exposure ≤ 60%</span><span class="pill">Leverage (margin accounts)</span><span class="pill">Liquidation buffer (perps)</span><span class="pill">Minimum position size</span></p>
+<h3>Step C: position size</h3>
+<div class="flow">
+  <div class="step dec"><b>Trade amount</b> set (e.g. 100)? → that fixed amount is used</div><div class="arrow">▼ otherwise</div>
+  <div class="step dec"><b>Trade size % of capital</b> set (e.g. 20)? → equity × 20%</div><div class="arrow">▼ otherwise</div>
+  <div class="step">Risk-engine size: notional = (equity × risk %) ÷ stop distance %, capped by Max position %, free cash, exposure headroom and leverage room</div>
+</div>
+<div class="info">Example: capital 500, Trade size 20% → each trade is 100. Take profit 10% → closes at +10 after fees. Stop loss 5% → closes at −5 after fees.</div>
+</div>
+
+<!-- ============ 6. EXECUTION ============ -->
+<div class="chapter">
+<h2>6. Flow 4: Order execution (paper and live)</h2>
+<div class="flow">
+  <div class="step">Under the bot lock: re-read the bot; refuse if a position is already open, or the alternating sequence needs the other side</div><div class="arrow">▼</div>
+  <div class="step">Duplicate-order cooldown (30 s) and an idempotent client order ID</div><div class="arrow">▼</div>
+  <div class="row"><div class="step"><b>Paper</b>: walks the live order book: spread, market impact, partial fills, 80-350 ms latency, random rejections, fees. Perps: isolated margin, real funding every 8 h, liquidation.</div><div class="step"><b>Live</b>: market order on the exchange with the user's encrypted keys. Only a confirmed fill counts.</div></div><div class="arrow">▼</div>
+  <div class="step">Position saved: entry, qty, cost, stop-loss, take-profit (user % / amount or AI target), side, open time, entry context for the journal</div><div class="arrow">▼</div>
+  <div class="step">Trade recorded, log line, notification (Telegram for live), copy-trading event</div><div class="arrow">▼</div>
+  <div class="step end">Live: the <b>exchange-side stop-loss</b> is placed straight away and moved up as the trailing stop rises (at most once a minute). NSE stocks use a GTT order; Kite day stops are re-placed each morning.</div>
+</div>
+<h3>Closing a trade</h3>
+<ol>
+  <li>Live: cancel the resting exchange stop first and record any part it already filled.</li>
+  <li>Sell (or buy back a short) only what the exchange really still holds.</li>
+  <li>Book P&amp;L, update the bot's stats, write the journal entry, notify, emit the copy-trading close.</li>
+  <li>Partial fill: the rest stays open and is closed on the next guard pass.</li>
+  <li>"Stop after one trade": the bot stops itself after a full close.</li>
+</ol>
+</div>
+
+<!-- ============ 7. EXITS ============ -->
+<div class="chapter">
+<h2>7. Flow 5: Position guard and exits</h2>
+<p>All exits use the <b>net P&amp;L after the exit fee</b>. The guard checks them in this order every 2 seconds; the first one that is due closes the trade.</p>
+<table>
+<tr><th style="width:5%">#</th><th style="width:30%">Exit</th><th>When it fires</th></tr>
+<tr><td>1</td><td>Profit target (amount)</td><td>Net profit ≥ the amount (e.g. +10).</td></tr>
+<tr><td>2</td><td>Take profit %</td><td>Net profit ≥ TP % of the trade amount (100 trade, 10% → +10).</td></tr>
+<tr><td>3</td><td>Take-profit price</td><td>The price reaches the target (from the settings above, or the AI's ATR target).</td></tr>
+<tr><td>4</td><td>Small profit exit</td><td>Net profit ≥ N% after fees, even before the target.</td></tr>
+<tr><td>5</td><td>Max loss (amount)</td><td>Net loss ≥ the amount. Always applies.</td></tr>
+<tr><td>6</td><td>Stop loss %</td><td>Net loss ≥ SL % of the trade amount. Always applies.</td></tr>
+<tr><td>7</td><td>Stop-loss / trailing stop price</td><td>The price crosses the stop (the AI stop, or the user's SL, tightened by the trailing stop). Respects "Close only in profit".</td></tr>
+<tr><td>8</td><td>Futures contract expiry</td><td>One day before the contract expires (rolled to the next month).</td></tr>
+<tr><td>9</td><td>Trade duration</td><td>The trade has been open for the set time (1 min to 30 days), in profit or at a loss. Applies to every strategy, DCA and Grid included.</td></tr>
+</table>
+<p>Other closes: the AI EXIT signal at a candle close (ignored when the user set their own TP / SL), "Trade every candle" at each candle close, a manual close, the kill switch, a Grid breakdown.</p>
+
+<h3>Trade duration flow</h3>
+<div class="flow">
+  <div class="step">Trade opens (one trade per bot, nothing is added to it)</div><div class="arrow">▼</div>
+  <div class="step">Guard checks every 2 s: TP / SL first</div><div class="arrow">▼</div>
+  <div class="step dec">Duration reached? → close the trade, profit or loss</div><div class="arrow">▼</div>
+  <div class="step">The bot sets the re-entry flag</div><div class="arrow">▼</div>
+  <div class="step end">Next candle-loop pass (≈5 s): fresh analysis, the next trade opens immediately (direction from the AI score or the alternating sequence; safety gates still apply)</div>
+</div>
+<div class="note">Turning on a TP / SL turns the trailing stop off by default, so the trade closes at the exact TP / SL. The user can switch it back on.</div>
+</div>
+
+<!-- ============ 8. MODES ============ -->
+<div class="chapter">
+<h2>8. Flow 6: Bot modes</h2>
+<h3>Auto mode (beginners)</h3>
+<p>The risk level sets every advanced setting. An Auto bot trades on paper first, and live trading unlocks after 10 closed paper trades.</p>
+<table>
+<tr><th>Setting</th><th>Safe</th><th>Balanced</th><th>Aggressive</th></tr>
+<tr><td>Timeframe</td><td>4h</td><td>1h</td><td>15m</td></tr>
+<tr><td>Base risk / max position</td><td>0.5% / 15%</td><td>1% / 25%</td><td>1.5% / 35%</td></tr>
+<tr><td>Daily loss limit</td><td>2%</td><td>4%</td><td>6%</td></tr>
+<tr><td>Max hold</td><td>3 days</td><td>1 day</td><td>4 hours</td></tr>
+<tr><td>Small profit exit</td><td>+0.5%</td><td>+0.4%</td><td>+0.3%</td></tr>
+<tr><td>Leverage (perps) / shorts</td><td>1x / no</td><td>2x / no</td><td>2x / yes where allowed</td></tr>
+</table>
+<p><b>Every candle</b> Auto mode adapts to the regime: Panic or Breakdown → no new trades; Bear Trend → waits (or shorts only, at 0.75 size, if allowed); High Volatility → half size; Sideways / Low Volatility → 0.5-0.75 size; Bull Trend / Breakout → normal size.</p>
+
+<h3>Other modes</h3>
+<table>
+<tr><th style="width:26%">Mode</th><th>How it runs</th></tr>
+<tr><td>Trade every candle</td><td>At each candle close, closes the open trade and opens a new one in the direction the AI leans. Signal-quality gates are skipped; safety gates still apply.</td></tr>
+<tr><td>Alternate BUY / SELL</td><td>Strict BUY → SELL → BUY sequence. The direction comes only from the previous trade; the AI picks the moment. Exchanges that can sell first only.</td></tr>
+<tr><td>Close only in profit</td><td>Automatic exits only in profit (min +0.2%). No stop-loss, candle-close or AI exit at a loss. Max loss amount, Stop loss % and trade duration still close.</td></tr>
+<tr><td>Stop after one trade</td><td>The bot stops itself after its trade fully closes.</td></tr>
+<tr><td>Allow shorts</td><td>The bot may sell first when the AI is bearish and history shows an edge for shorts (forex, NSE futures, Binance perps).</td></tr>
+<tr><td>Claude review</td><td>Claude reviews strong signals, can veto entries, and writes post-trade reviews.</td></tr>
+</table>
+</div>
+
+<!-- ============ 9. STRATEGIES ============ -->
+<div class="chapter">
+<h2>9. Strategies</h2>
+<h3>Strategy library (<code>ai/strategies.js</code>)</h3>
+<p>A strategy is a set of model weights + stop / target (in ATR multiples) + the regimes it may trade in.</p>
+<table>
+<tr><th style="width:17%">Strategy</th><th>How it trades</th><th style="width:15%">Model weights</th><th style="width:9%">SL / TP (ATR)</th><th style="width:11%">Timeframes</th><th style="width:15%">Trades in</th></tr>
+<tr><td><b>AI Adaptive</b> (default)</td><td>Detects the regime, then switches to the strategy that fits it.</td><td>From the chosen strategy</td><td>From the chosen</td><td>15m, 1h, 4h</td><td>See playbook</td></tr>
+<tr><td><b>EMA Trend</b></td><td>Rule: buy when EMA 21 crosses above EMA 50 while price is above EMA 200; 3.5×ATR trailing stop; exit when EMA 21 falls below EMA 50. Trades rarely.</td><td>Rule-based</td><td>2.5 / 50</td><td>4h</td><td>Any</td></tr>
+<tr><td><b>AI Trend</b></td><td>Rides established uptrends: EMA alignment, ADX strength, rising momentum.</td><td>Trend 40, Mom 20, NN 15, Regime 10, Flow 10, Sent 5</td><td>2 / 4</td><td>1h, 4h</td><td>Bull Trend, Breakout</td></tr>
+<tr><td><b>AI Momentum</b></td><td>MACD crossovers, volume spikes, taker-buy pressure.</td><td>Mom 45, Flow 20, NN 20, Trend 10, Sent 5</td><td>1.5 / 3</td><td>15m, 1h</td><td>Bull, Breakout, High Vol</td></tr>
+<tr><td><b>AI Mean Reversion</b></td><td>Buys oversold dips inside ranges (RSI, Bollinger, Stochastic), targets the mean.</td><td>MR 50, NN 20, Pattern 15, Flow 10, Sent 5</td><td>1.5 / 2</td><td>15m, 1h</td><td>Sideways, Low Vol</td></tr>
+<tr><td><b>AI Breakout</b></td><td>Enters on volatility expansion out of a range with volume confirmation.</td><td>Vol 45, Mom 20, Flow 20, NN 10, Sent 5</td><td>1.5 / 3.5</td><td>15m, 1h, 4h</td><td>Breakout, High / Low Vol</td></tr>
+<tr><td><b>AI Scalping</b></td><td>Short-timeframe momentum + order flow with tight stops. Very sensitive to fees.</td><td>Mom 35, Flow 35, NN 20, MR 10</td><td>1 / 1.5</td><td>1m, 5m</td><td>Bull, Sideways, Breakout</td></tr>
+<tr><td><b>AI Volatility</b></td><td>Waits for a Bollinger squeeze, trades the expansion in the trend direction.</td><td>Vol 55, Trend 20, NN 20, Sent 5</td><td>2 / 4</td><td>1h, 4h</td><td>Low Vol, Breakout</td></tr>
+<tr><td><b>AI Order Flow</b></td><td>Buy / sell pressure, book imbalance, absorption (real book live, volume delta in backtests).</td><td>Flow 65, Mom 15, NN 15, Sent 5</td><td>1.2 / 2</td><td>5m, 15m</td><td>Bull, Sideways, Breakout</td></tr>
+<tr><td><b>AI Neural Net</b></td><td>Pure machine-learning signal from the NN + logistic ensemble.</td><td>NN 100</td><td>2 / 3</td><td>1h</td><td>Any but Panic</td></tr>
+<tr><td><b>AI DCA</b></td><td>Buys a tranche every N candles while the AI is not bearish; sells the whole stack at a profit target.</td><td>Score filter</td><td>TP 4% on avg cost</td><td>1h, 4h</td><td>Not Panic / Breakdown</td></tr>
+<tr><td><b>AI Grid</b></td><td>Ladder of buy levels inside the range; sells each lot one level higher; sells everything on a breakdown.</td><td>Regime-gated</td><td>Grid levels</td><td>15m, 1h</td><td>Sideways, Low Vol</td></tr>
+<tr><td><b>Claude AI only</b></td><td>Claude reads the full dossier and decides alone. Live only (cannot be backtested).</td><td>Claude 100</td><td>2 / 3</td><td>1h, 4h</td><td>Any but Panic</td></tr>
+</table>
+<p>Every signal strategy except Neural Net and Claude also gives 15% weight to the <b>higher timeframe</b>. A long is blocked when the higher timeframe is in Bear Trend, Breakdown or Panic; a short is blocked in Bull Trend / Breakout.</p>
+
+<h3>Market regimes and the AI Adaptive playbook</h3>
+<table>
+<tr><th>Regime</th><th>Adaptive uses</th><th>Risk factor</th></tr>
+<tr><td>Bull Trend</td><td>AI Trend</td><td>1.0</td></tr>
+<tr><td>Breakout</td><td>AI Breakout</td><td>0.75</td></tr>
+<tr><td>High Volatility</td><td>AI Breakout</td><td>0.5</td></tr>
+<tr><td>Sideways</td><td>AI Mean Reversion</td><td>0.75</td></tr>
+<tr><td>Low Volatility</td><td>AI Mean Reversion</td><td>0.75</td></tr>
+<tr><td>Bear Trend</td><td>Stand aside (no longs)</td><td>0.25</td></tr>
+<tr><td>Breakdown</td><td>Stand aside</td><td>0</td></tr>
+<tr><td>Panic</td><td>Stand aside</td><td>0</td></tr>
+</table>
+
+<h3>DCA flow</h3>
+<div class="flow">
+  <div class="step">At each candle close: price ≥ average cost × (1 + TP%)? → sell everything</div><div class="arrow">▼</div>
+  <div class="step">Trade duration expired? → sell everything (then the next first buy happens at once)</div><div class="arrow">▼</div>
+  <div class="step dec">Trade duration set and a trade is open? → no extra tranche (one trade at a time)</div><div class="arrow">▼</div>
+  <div class="step">Every N candles, under the max tranches, AI score not bearish, no Panic / Breakdown → buy a tranche (% of equity) and update the average cost</div>
+</div>
+
+<h3>Grid flow</h3>
+<div class="flow">
+  <div class="step">Only in Sideways / Low Volatility (and the higher timeframe not crashing): build up to 10 levels inside the range, each step ≥ 0.8% so fees are covered</div><div class="arrow">▼</div>
+  <div class="step">Every tick: price falls through a level → buy a lot; rises one level above a lot → sell it</div><div class="arrow">▼</div>
+  <div class="step stop">Breaks below the range, regime turns Bear / Breakdown / Panic, or trade duration expires → sell all lots</div>
+</div>
+
+<h3>Custom strategies and marketplace</h3>
+<p>The strategy builder sets model weights, stop / target and allowed regimes. Publishing runs an automatic out-of-sample benchmark; others can install and rate it. Custom strategies run through the same pipeline and risk engine.</p>
+</div>
+
+<!-- ============ 10. OPTIONS ============ -->
+<div class="chapter">
+<h2>10. Options module (NSE via Zerodha)</h2>
+<p>NIFTY and BANKNIFTY index options. <b>Defined risk only</b>: naked selling is refused on the server.</p>
+<table>
+<tr><th>Option strategy</th><th>View</th><th>Legs</th><th>Description</th></tr>
+<tr><td>Long Call</td><td>Bullish</td><td>1</td><td>Buy an ATM call; loss limited to the premium.</td></tr>
+<tr><td>Long Put</td><td>Bearish</td><td>1</td><td>Buy an ATM put; loss limited to the premium.</td></tr>
+<tr><td>Bull Call Spread</td><td>Bullish</td><td>2</td><td>Buy an ATM call, sell a higher call; profit capped at the width.</td></tr>
+<tr><td>Bear Put Spread</td><td>Bearish</td><td>2</td><td>Buy an ATM put, sell a lower put; profit capped at the width.</td></tr>
+<tr><td>Iron Condor</td><td>Neutral</td><td>4</td><td>Sell an OTM put and call, buy further wings; profits in a range.</td></tr>
+<tr><td>Custom</td><td>Any</td><td>Up to 4</td><td>Pick legs in the chain (B / S).</td></tr>
+</table>
+<div class="flow">
+  <div class="step">Chain: live bid / ask, OI, IV, delta per strike, ATM IV, PCR, days to expiry</div><div class="arrow">▼</div>
+  <div class="step">Preview: payoff chart, max profit / loss, breakevens, probability of profit, greeks, charges</div><div class="arrow">▼</div>
+  <div class="step dec">Gates: kill switch, market hours, defined risk, max loss ≤ risk % of capital, open positions, days to expiry ≥ 1, liquidity, daily loss limit, Zerodha basket margin (live)</div><div class="arrow">▼</div>
+  <div class="step">Execution: marketable limit orders; bought legs first on open, sold legs first on close; a failed leg reverses the filled ones</div><div class="arrow">▼</div>
+  <div class="step end">Exits every 30 s: take-profit at % of max profit, stop at % of max loss, always closed on the morning of expiry day</div>
+</div>
+<p><b>Option bots</b>: the AI reads the index. Bullish → bull call spread (or long call); bearish → bear put spread (or long put); quiet range → iron condor. With "Require proven edge" a direction is traded only when the calibrated signal confirms it.</p>
+</div>
+
+<!-- ============ 11. BACKTEST ============ -->
+<div class="chapter">
+<h2>11. Backtest Lab (<code>backtest/backtester.js</code>)</h2>
+<div class="flow">
+  <div class="step">Choose coins × timeframes × strategy, risk %, max position %, trailing stop, leverage, shorts</div><div class="arrow">▼</div>
+  <div class="step">Load up to 20,000 candles; split 70% train / 15% validation / 15% out-of-sample</div><div class="arrow">▼</div>
+  <div class="step">Replay candle by candle with the same models (no look-ahead): entries at the next open, stop / target / trailing stop, liquidation for perps</div><div class="arrow">▼</div>
+  <div class="step">Costs: fees, spread, slippage, latency, funding (perps)</div><div class="arrow">▼</div>
+  <div class="step end">Results: win rate, profit factor, drawdown, Sharpe, equity curve, long vs short, anchored walk-forward, Monte Carlo, parameter optimiser</div>
+</div>
+<div class="note">Out-of-sample results are the honest number. Paper-trade a strategy before going live.</div>
+
+<h2>12. Learning loop, trade journal, model registry</h2>
+<div class="flow">
+  <div class="step">Trade closes → <b>journal</b>: direction, timing, volatility, profit give-back, regime flip, volume, quality → a recommendation (optional Claude coach)</div><div class="arrow">▼</div>
+  <div class="step">Pattern mining: "your biggest losses happen when..."</div><div class="arrow">▼</div>
+  <div class="step">Every live signal is forward-evaluated: did it reach TP before SL? → live calibration, win rate per grade / regime, which models really predicted outcomes</div><div class="arrow">▼</div>
+  <div class="step">New model <b>candidate</b> trained (train 70%, test on the unseen 30%, several markets)</div><div class="arrow">▼</div>
+  <div class="step dec">Backtest / walk-forward gate → <b>paper</b> stage → human approval</div><div class="arrow">▼</div>
+  <div class="step end"><b>Production</b>. Nothing self-promotes to live trading.</div>
+</div>
+</div>
+
+<!-- ============ 13. OTHER MODULES ============ -->
+<div class="chapter">
+<h2>13. Scanner, portfolio, news, copy trading, marketplace</h2>
+<table>
+<tr><th style="width:22%">Module</th><th>Flow</th></tr>
+<tr><td>AI Scanner</td><td>50-150 coins → liquidity filter → volatility → regime → AI score → risk filter → top 10 setups, ranked by expected return ÷ risk plus score, with live order flow.</td></tr>
+<tr><td>Portfolio AI</td><td>Valuation, allocation, exposure, correlation matrix (1h returns), annualised volatility, risk level, concentration warnings, equity curve.</td></tr>
+<tr><td>News intelligence</td><td>Cointelegraph, Decrypt and CoinDesk RSS → Claude or keyword NLP → sentiment, impact, category, assets → risk multiplier in the risk engine.</td></tr>
+<tr><td>Futures intelligence</td><td>Open interest, funding, long/short and top-trader ratios, taker ratio, basis, liquidation stream, squeeze risk → feeds the AI signal.</td></tr>
+<tr><td>Copy trading</td><td>A leader shares a bot → followers mirror its entries and exits, sized to their own equity; each follower trade passes the follower's own kill switch and exposure checks. Leaderboard.</td></tr>
+<tr><td>Strategy marketplace</td><td>Build → publish (automatic out-of-sample benchmark) → install → rate.</td></tr>
+<tr><td>Developer API</td><td>Read or trade API keys, <code>X-API-Key</code> header, per-IP rate limits, stable <code>/api/v1</code> base path.</td></tr>
+<tr><td>Notifications</td><td>In-app bell, browser notifications, Telegram (trades, profits / losses, warnings, Kite login reminders).</td></tr>
+<tr><td>Admin / Super Admin</td><td>System health, all bots and trades, errors, audit log, AI models, platform-wide trading halt, branding; subscription plans, upgrades and payments.</td></tr>
+</table>
+
+<h2>14. Safety and emergency protection</h2>
+<table>
+<tr><th style="width:30%">Protection</th><th>What it does</th></tr>
+<tr><td>Kill switch</td><td>Stops bots, cancels orders, closes positions, disables trading. Admins also have a platform-wide halt.</td></tr>
+<tr><td>Exchange health monitor</td><td>Pauses trading while the exchange is unreachable.</td></tr>
+<tr><td>Stale-data guard</td><td>No trade when the latest candle is too old.</td></tr>
+<tr><td>Abnormal-price guard</td><td>Skips ticks (and exits) on a bad price spike (default 8% move vs ATR).</td></tr>
+<tr><td>Duplicate-order protection</td><td>30 s cooldown + idempotent order IDs + per-bot lock.</td></tr>
+<tr><td>Auto-pause</td><td>A bot pauses after 5 consecutive errors. No trade when a model fails.</td></tr>
+<tr><td>Live reconciliation</td><td>After a restart (and every tick for perps), the position is checked against the real exchange balance.</td></tr>
+<tr><td>Exchange-side stops</td><td>Resting stop-loss on the exchange, so a position stays protected while the server is down.</td></tr>
+</table>
+<h3>Default risk limits (Risk page)</h3>
+<table>
+<tr><th>Limit</th><th>Default</th><th>Limit</th><th>Default</th></tr>
+<tr><td>Base risk per trade</td><td>1%</td><td>Max risk per trade</td><td>2%</td></tr>
+<tr><td>Max open positions</td><td>5</td><td>Max exposure</td><td>60%</td></tr>
+<tr><td>Max futures leverage</td><td>3x</td><td>Max correlated positions</td><td>2 (correlation ≥ 0.8)</td></tr>
+<tr><td>Drawdown halt</td><td>20%</td><td>Daily loss limit</td><td>5%</td></tr>
+<tr><td>Min reward : risk</td><td>1.2</td><td>Min signal quality</td><td>C</td></tr>
+</table>
+</div>
+
+<!-- ============ 15. EXCHANGES ============ -->
+<div class="chapter">
+<h2>15. Exchanges and markets</h2>
+<table>
+<tr><th style="width:24%">Exchange</th><th style="width:14%">Market</th><th>Trading</th></tr>
+<tr><td>Binance</td><td>Crypto spot</td><td>Paper + live (testnet supported). Exchange stop-loss orders.</td></tr>
+<tr><td>Binance USD-M futures</td><td>Crypto perps</td><td>Long and short, 1-5x isolated leverage, reduce-only closes, mark-price stop, funding, liquidation safety.</td></tr>
+<tr><td>Bybit, OKX</td><td>Crypto spot</td><td>Market data + spot trading (demo / testnet supported).</td></tr>
+<tr><td>Kraken, Coinbase</td><td>Crypto</td><td>Market data and paper trading only.</td></tr>
+<tr><td>Zerodha: NSE forex</td><td>USDINR, EURINR, GBPINR, JPYINR</td><td>Near-month currency futures, whole lots, shorts allowed, Mon-Fri 09:00-17:00 IST.</td></tr>
+<tr><td>Zerodha: NSE stocks</td><td>Equity (CNC)</td><td>Long-only delivery, whole shares, GTT stop-loss, 09:15-15:30 IST.</td></tr>
+<tr><td>Zerodha: NSE futures</td><td>Index + stock futures</td><td>Long and short, margin account, lots, near-month contract with roll, SL day orders.</td></tr>
+<tr><td>Zerodha: NSE options</td><td>NIFTY, BANKNIFTY</td><td>Defined-risk strategies and option bots (section 10).</td></tr>
+</table>
+
+<h2>16. Bot settings reference</h2>
+<table>
+<tr><th style="width:26%">Setting</th><th style="width:13%">Default</th><th>Meaning</th></tr>
+<tr><td>Strategy / timeframe</td><td>EMA Trend / 4h</td><td>Which strategy runs, and the candle size it reads.</td></tr>
+<tr><td>Mode</td><td>Paper</td><td>Paper (simulated money) or Live (real orders).</td></tr>
+<tr><td>Signal threshold</td><td>30</td><td>Meta score needed to enter.</td></tr>
+<tr><td>Base risk %</td><td>1</td><td>Risk per trade before the risk engine scales it.</td></tr>
+<tr><td>Max position %</td><td>25</td><td>Cap on one position as a % of equity.</td></tr>
+<tr><td>Daily loss limit %</td><td>5</td><td>Stops new entries for the day after this loss.</td></tr>
+<tr><td>Trailing stop / ATR ×</td><td>On / 2.5</td><td>Stop follows the price up by N × ATR. Off by default once a TP / SL is set.</td></tr>
+<tr><td>Trade amount</td><td>0 (auto)</td><td>Fixed size per trade, e.g. 100.</td></tr>
+<tr><td>Trade size % of capital</td><td>0 (auto)</td><td>Each trade uses N% of the capital, e.g. 20.</td></tr>
+<tr><td>Take profit %</td><td>0 (AI target)</td><td>Close at +N% of the trade amount, after fees.</td></tr>
+<tr><td>Stop loss %</td><td>0 (AI stop)</td><td>Close at −N% of the trade amount, after fees.</td></tr>
+<tr><td>Profit target (amount)</td><td>0 (off)</td><td>Close at +N profit, after fees.</td></tr>
+<tr><td>Max loss (amount)</td><td>0 (off)</td><td>Close at −N loss, after fees. Always applies.</td></tr>
+<tr><td>Small profit exit %</td><td>0 (off)</td><td>Close as soon as the trade is +N% after fees.</td></tr>
+<tr><td>Trade duration (min)</td><td>0 (off)</td><td>Max holding time (1 min-30 days): closes at expiry, profit or loss; the next trade opens immediately.</td></tr>
+<tr><td>Leverage</td><td>2x</td><td>Binance perps only, 1-5x isolated.</td></tr>
+<tr><td>DCA: every N / tranche % / max / TP %</td><td>24 / 5% / 6 / 4%</td><td>DCA bots only.</td></tr>
+<tr><td>Trade every candle, Alternate, Close only in profit, Stop after one trade, Allow shorts, Claude review</td><td>Off</td><td>See section 8.</td></tr>
+</table>
+<div class="note"><b>Before real money:</b> out-of-sample backtests show no proven edge yet. Use the Backtest Lab, the learning loop and paper trading first, then the testnet. This is not financial advice.</div>
+</div>
+
+</body>
+</html>
