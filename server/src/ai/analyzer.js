@@ -18,6 +18,8 @@ import { analyzeOrderFlow } from './orderflow.js';
 import { analyzeFutures } from './futures.js';
 import { newsForAsset } from './news.js';
 import { baseAsset } from './util.js';
+import { smartAnalyze } from '../smart/engine.js';
+import { SMART_STRATEGY_ID } from '../smart/config.js';
 
 export const STRATEGIES = Object.fromEntries(Object.entries(STRATEGY_LIBRARY).map(([k, v]) => [k, v.name]));
 export const ROUND_TRIP_COST_PCT = 0.3; // crypto: 2 x 0.1% fee + ~0.05% slippage each way
@@ -120,6 +122,8 @@ function grade(edgeR, samples, regimeAligned) {
 const settle = (p) => p.then((v) => v).catch(() => null);
 
 export async function analyze(symbol, interval = '1h', opts = {}) {
+  // Smart Strategy Selector: its own regime detection, strategies and quality filter; same output contract.
+  if (opts.strategy === SMART_STRATEGY_ID) return smartAnalyze(symbol, interval, opts);
   const {
     strategy: strategyId = 'adaptive', useClaude = false, forceClaude = false, position = null,
     threshold = 30, live = true, exchange = 'binance', allowShort = false,

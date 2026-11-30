@@ -162,6 +162,7 @@ export function computeAll(candles) {
   const closes = candles.map((c) => c.close);
   return {
     ema9: ema(closes, 9),
+    ema20: ema(closes, 20), // Smart Strategy Selector (EMA 20 / 50 / 200)
     ema21: ema(closes, 21),
     ema50: ema(closes, 50),
     ema200: ema(closes, 200),

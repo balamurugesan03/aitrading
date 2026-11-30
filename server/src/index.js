@@ -15,6 +15,7 @@ import { seedPlans } from './billing/plans.js';
 import socialRoutes, { loadCustomStrategies } from './routes/social.js';
 import brokerRoutes, { brokersPublic } from './routes/brokers.js';
 import optionRoutes from './routes/options.js';
+import smartRoutes from './routes/smart.js';
 import { startOptionsManager, optionEvents } from './options/service.js';
 import { resumeOptionBots, stopAllOptionBots } from './options/bot.js';
 import { events, resumeRunningBots, stopAllBots } from './bot/engine.js';
@@ -87,6 +88,7 @@ function mountApi(prefix) {
   app.use(prefix, authRoutes); // login is public; everything after this router is authenticated
   app.use(prefix, brokerRoutes);
   app.use(prefix, optionRoutes);
+  app.use(prefix, smartRoutes); // Smart Strategy Selector
   app.use(prefix, adminRoutes);
   app.use(prefix, socialRoutes);
   app.use(prefix, api);
@@ -151,7 +153,7 @@ const send = (type, payload, userId) => {
   const msg = JSON.stringify({ type, payload });
   wss.clients.forEach((c) => c.readyState === 1 && c.userId && (!userId || c.userId === userId) && c.send(msg));
 };
-['log', 'trade', 'signal', 'position', 'journal', 'killswitch', 'bot'].forEach((t) => events.on(t, (p) => p?.userId && send(t, p, p.userId)));
+['log', 'trade', 'signal', 'position', 'journal', 'killswitch', 'bot', 'smart'].forEach((t) => events.on(t, (p) => p?.userId && send(t, p, p.userId)));
 notifyEvents.on('notification', (n) => send('notification', n, n.userId));
 optionEvents.on('position', (p) => send('options', { _id: p._id, status: p.status }, p.userId));
 safetyEvents.on('settings', (p) => send('settings', p.settings, p.userId));

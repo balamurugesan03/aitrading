@@ -413,6 +413,7 @@ export async function runBacktest(input) {
   };
   const st = getStrategy(opts.strategy);
   if (!st || st.liveOnly) throw new Error('This strategy cannot be backtested');
+  if (st.smart) throw Object.assign(new Error('Smart Strategy Selector has its own validator: Dashboard > Smart Strategy Selector > Run validation (out-of-sample + walk-forward per strategy)'), { status: 400 });
   if (opts.strategy === 'dca') return runDcaBacktest(opts);
   if (opts.strategy === 'grid') return runGridBacktest(opts);
   const combos = [];

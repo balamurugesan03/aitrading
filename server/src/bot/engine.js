@@ -18,6 +18,7 @@ import { buildGrid, gridActions, GRID_REGIMES, GRID_KILL_REGIMES } from './grid.
 import { getSettings, updateSettings, health, abnormalPrice, staleData, orderCooldown, markOrder } from './safety.js';
 import { notify } from '../notify.js';
 import { autoTune } from './autoMode.js';
+import { recordDecision } from '../smart/tracker.js';
 
 export const events = new EventEmitter();
 const TICK_MS = 5000; // candle loop: AI analysis once per closed candle, entries
@@ -255,6 +256,19 @@ async function openPositionNow(bot, user, signal, sizing, candles, candleTime) {
     contract: fill.contract, contractExpiry: fill.contractExpiry || info.expiry, // futures only
     ...(fill.leverage && { leverage: fill.leverage, liqPrice: fill.liqPrice }), // perpetuals
   };
+  // Smart Strategy Selector: remember which strategy / regime opened the trade (performance tracker) and its
+  // management plan: break-even after +N R, optional partial booking, ATR trailing width. Stops only ever tighten.
+  if (signal.smart?.selected) {
+    const cfg = signal.smart.management || {};
+    position.smart = {
+      strategy: signal.smart.selected.strategy, regime: signal.smart.regime?.name, plannedRR: signal.smart.economics?.netRR,
+      confidence: signal.smart.confidence, initialRisk: slDist, entryFee: fill.fee || 0, entrySlippageBps: fill.sim?.slippageBps,
+      costFrac: 2 * (signal.smart.feeRate ?? PAPER_FEE) + 2 * ((signal.smart.slippageBps ?? 5) / 10000),
+      breakEvenAtR: cfg.breakEvenAtR ?? 1, trailAtr: cfg.trailAtr ?? null,
+      partial: cfg.partialEnabled ? { atR: cfg.partialAtR, pct: cfg.partialPct, done: false } : null,
+      breakEvenDone: false,
+    };
+  }
   // Fixed profit / loss amounts -> trigger prices right away (net of the exit fee), so the first log line and the
   // screens show where the trade will close; the guard keeps them current from here on.
   const tpUsd = Number(bot.takeProfitUsd) || 0;
@@ -456,7 +470,9 @@ async function closePositionNow(bot, user, price, reason, signal, exitCtx = {}) 
   for (const { fill, trade } of fills) {
     const share = fill.qty / pos.qty;
     const p = short ? pos.cost * share - fill.cost : fill.cost - pos.cost * share;
-    events.emit('trade', await db.trades.update(trade._id, { pnl: p, pnlPct: (p / (pos.cost * share)) * 100 }));
+    // Smart trades are attributed to the strategy and regime that OPENED them (performance tracker).
+    const smartTag = pos.smart ? { smart: { ...pos.smart, openedAt: pos.openedAt, exitReason: reason }, signal: { ...(trade.signal || {}), strategy: pos.smart.strategy, regime: pos.smart.regime } } : {};
+    events.emit('trade', await db.trades.update(trade._id, { pnl: p, pnlPct: (p / (pos.cost * share)) * 100, ...smartTag }));
     pnl += p;
     soldQty += fill.qty;
     proceeds += fill.price * fill.qty;
@@ -664,7 +680,7 @@ function exitQuote(exchange, symbol) {
 
 // Keeps an open position's bookkeeping current at `last`: highest / lowest, fixed profit / loss targets -> prices
 // (net of the exit fee) and the trailing stop. Returns the patch, or null when nothing changed.
-function positionPatch(bot, last, atr) {
+export function positionPatch(bot, last, atr) { // exported for tests
   const p = bot.position;
   const patch = { highest: Math.max(p.highest ?? p.entry, last), lowest: Math.min(p.lowest ?? p.entry, last) };
   if (!p.gridLots && p.qty > 0) {
@@ -702,10 +718,23 @@ function positionPatch(bot, last, atr) {
       patch.slUsdNet = slUsd;
     }
   }
-  // A strategy that defines its own trailing width (rule strategies) uses it; others use the bot's setting.
+  // Smart positions: move the stop to break-even (+ round-trip costs) once the trade is +breakEvenAtR R in profit.
+  // tighterStop guarantees the stop never moves farther away.
+  const sm = p.smart;
+  if (sm && !sm.breakEvenDone && sm.breakEvenAtR > 0 && sm.initialRisk > 0 && !p.gridLots) {
+    const dir = p.side === 'short' ? -1 : 1;
+    const best = dir > 0 ? patch.highest : patch.lowest;
+    if (((best - p.entry) * dir) / sm.initialRisk >= sm.breakEvenAtR) {
+      const be = p.entry * (1 + dir * (sm.costFrac || 0.0021));
+      patch.stopLoss = tighterStop(p, patch.stopLoss ?? p.stopLoss, be);
+      patch.smart = { ...sm, breakEvenDone: true };
+    }
+  }
+  // A strategy that defines its own trailing width (rule strategies) uses it; smart positions use the selector's;
+  // others use the bot's setting.
   if (bot.trailingStop && atr > 0) {
     const trailFn = p.side === 'short' ? trailStopShort : trailStop;
-    Object.assign(patch, trailFn({ ...p, ...patch }, last, getStrategy(bot.strategy)?.trail ?? bot.trailAtr, atr));
+    Object.assign(patch, trailFn({ ...p, ...patch }, last, sm?.trailAtr ?? getStrategy(bot.strategy)?.trail ?? bot.trailAtr, atr));
   }
   const changed = Object.keys(patch).some((k) => patch[k] !== p[k]);
   return changed ? patch : null;
@@ -713,7 +742,7 @@ function positionPatch(bot, last, atr) {
 
 // Which exit is due at the execution-side price `px`, in priority order: 1. take-profit, 2. stop-loss,
 // 3. trade duration (max hold time). Returns the close reason, or null to keep holding.
-function exitDue(bot, px) {
+export function exitDue(bot, px) { // exported for tests
   const pos = bot.position;
   const short = pos.side === 'short';
   // The rest of a partly filled close: finish the exit that already fired.
@@ -792,6 +821,31 @@ function guardPass(botId, opts) {
   return run;
 }
 
+// Smart Selector partial profit: once the trade is +partial.atR R, book partial.pct % of it (paper). The rest keeps
+// its stop / target; the tracker folds both parts into one trade. Returns true when it booked.
+async function smartPartial(bot, user, px) {
+  const p = bot.position;
+  const sm = p.smart;
+  const dir = p.side === 'short' ? -1 : 1;
+  if (!(sm.initialRisk > 0) || ((px - p.entry) * dir) / sm.initialRisk < sm.partial.atR) return false;
+  const short = dir < 0;
+  const { fill, trade } = await executeOrder({
+    user, bot, mode: 'paper', exchange: bot.exchange, symbol: bot.symbol, side: short ? 'BUY' : 'SELL', quantity: p.qty * (sm.partial.pct / 100), short,
+    reason: `Smart partial profit at +${sm.partial.atR}R`, signal: null, clientOrderId: `nx${bot._id.slice(0, 8)}${Date.now()}P`,
+  });
+  if (!(fill?.qty > 0)) return false;
+  const share = Math.min(1, fill.qty / p.qty);
+  const pnl = short ? p.cost * share - fill.cost : fill.cost - p.cost * share;
+  const smart = { ...sm, partial: { ...sm.partial, done: true } };
+  events.emit('trade', await db.trades.update(trade._id, { pnl, pnlPct: (pnl / (p.cost * share)) * 100, smart: { ...smart, partialExit: true, openedAt: p.openedAt }, signal: { strategy: sm.strategy, regime: sm.regime } }));
+  const stats = { trades: 0, wins: 0, pnl: 0, ...(bot.stats || {}) };
+  stats.pnl += pnl;
+  await db.bots.update(bot._id, { position: { ...p, qty: p.qty - fill.qty, cost: p.cost * (1 - share), smart }, stats });
+  const ccy = await quoteOf(bot);
+  await log(bot, pnl >= 0 ? 'profit' : 'loss', `${modeTag(bot)} Partial profit: ${short ? 'covered' : 'sold'} ${(share * 100).toFixed(0)}% @ ${fill.price.toFixed(4)} (+${sm.partial.atR}R) | ${signed(pnl)} ${ccy} | rest still open`);
+  return true;
+}
+
 async function guardPosition(botId, { throttle = false } = {}) {
   const bot = await db.bots.findOne({ _id: botId });
   if (!bot || bot.status !== 'running' || !bot.position || bot.grid || bot.strategy === 'grid') return false;
@@ -824,6 +878,14 @@ async function guardPosition(botId, { throttle = false } = {}) {
       if (patch) fresh = await db.bots.update(botId, { position: { ...fresh.position, ...patch } });
     }
     const px = fresh.position.side === 'short' ? q.ask : q.bid;
+    // Smart positions: optional partial profit booking (paper trading only).
+    if (fresh.position.smart?.partial && !fresh.position.smart.partial.done && fresh.mode === 'paper') {
+      if (await smartPartial(fresh, user, px).catch((err) => log(fresh, 'error', `Partial profit: ${err.message}`).then(() => false))) {
+        fresh = await db.bots.findOne({ _id: botId });
+        if (!fresh?.position) return true;
+        fresh.exchange ||= 'binance';
+      }
+    }
     // The same net P&L the take-profit / stop-loss decision below uses, so the screens show exactly what triggers.
     const livePnl = fresh.strategy === 'dca' ? null : netPnl(fresh, fresh.position, px);
     const live = livePnl === null ? null : { exitPrice: px, netPnl: livePnl, netPct: fresh.position.cost ? (livePnl / fresh.position.cost) * 100 : 0, at: Date.now() };
@@ -934,7 +996,7 @@ async function tick(botId) {
     let signal;
     try {
       signal = await analyze(bot.symbol, bot.interval, {
-        candles: closed, price, exchange: bot.exchange, strategy: bot.strategy === 'dca' ? 'adaptive' : bot.strategy,
+        candles: closed, ind, price, exchange: bot.exchange, strategy: bot.strategy === 'dca' ? 'adaptive' : bot.strategy, userId: bot.userId, mode: bot.mode,
         useClaude: bot.useClaude, threshold: bot.threshold, allowShort: (Boolean(bot.allowShort) || alt) && bot.strategy !== 'dca' && bot.strategy !== 'grid',
         position: bot.position ? { side: bot.position.side || 'long', entry: bot.position.entry, stopLoss: bot.position.stopLoss, takeProfit: bot.position.takeProfit, unrealizedPct: +((((price - bot.position.entry) / bot.position.entry) * 100) * (bot.position.side === 'short' ? -1 : 1)).toFixed(2) } : null,
       });
@@ -967,6 +1029,13 @@ async function tick(botId) {
       await log(bot, 'info', `${modeTag(bot)} Auto mode: ${tune.note}${tune.sizeMult > 0 && tune.sizeMult < 1 ? ` (trade size x${tune.sizeMult})` : ''}`);
     }
     events.emit('signal', saved);
+    // Smart Strategy Selector: every scan (accepted, rejected, hold) is logged with its full explanation.
+    if (signal.smart) {
+      const row = await recordDecision(bot.userId, signal.smart, { botId, mode: bot.mode, exchange: bot.exchange, risk, source: 'bot' }).catch(() => null);
+      if (row) events.emit('smart', { ...row, userId: bot.userId, ai: signal.smart.ai });
+      const riskNote = risk ? ` | Risk engine: ${risk.decision}${risk.rejectedBy.length ? ` (${risk.rejectedBy.join(', ')})` : ''}` : '';
+      await log(bot, 'info', `${modeTag(bot)} ${signal.smart.text.split('\n').join(' | ')}${riskNote}`);
+    }
     errorCount.set(botId, 0);
     await log(bot, 'info', `${signal.signal} | ${signal.regime?.label} -> ${signal.strategyName} | score ${signal.score} | p=${(signal.probability * 100).toFixed(0)}% | E[r] ${signal.expectedReturnPct}% | R:R ${signal.rr} | ${signal.quality}${risk ? ` | ${risk.decision}${risk.rejectedBy.length ? ` (${risk.rejectedBy.join(', ')})` : ''}` : ''}`);
 

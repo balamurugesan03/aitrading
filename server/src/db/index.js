@@ -98,6 +98,8 @@ const INDEXES = {
   copyPositions: [[{ followerId: 1 }]],
   listings: [[{ authorId: 1 }]],
   optionPositions: [[{ userId: 1, status: 1 }], [{ botId: 1 }]],
+  smartDecisions: [[{ userId: 1, time: -1 }], [{ userId: 1, symbol: 1 }]],
+  smartStrategies: [[{ userId: 1, strategy: 1 }]],
 };
 
 class MongoStore {
@@ -197,4 +199,6 @@ export const db = {
   get copyPositions() { return store.collection('copyPositions'); },
   get optionPositions() { return store.collection('optionPositions'); },
   get optionBots() { return store.collection('optionBots'); },
+  get smartDecisions() { return store.collection('smartDecisions'); }, // Smart Strategy Selector decision log
+  get smartStrategies() { return store.collection('smartStrategies'); }, // Smart strategy status / validation per user
 };

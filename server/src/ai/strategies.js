@@ -9,6 +9,11 @@ export const STRATEGY_LIBRARY = {
     timeframes: ['15m', '1h', '4h'],
     adaptive: true,
   },
+  smart_selector: {
+    name: 'Smart Strategy Selector',
+    description: 'Detects one of nine market regimes across 5m / 15m / 1h / 4h, evaluates four independent strategies (Trend Following, Range, Breakout, Pullback), keeps only setups with reward:risk >= 1.5 after fees and slippage, and picks the best one - or holds. Paper trading first: live use only for strategies validated out-of-sample and on paper.',
+    timeframes: ['1d', '4h'], smart: true, paperFirst: true, // 1d validated best (fees matter less); 1h lost on unseen pairs
+  },
   ema_trend: {
     name: 'EMA Trend',
     description: 'Rule-based trend follower: buys when EMA 21 crosses above EMA 50 while price is above EMA 200, rides the trend with a 3.5x ATR trailing stop and exits when EMA 21 falls back below EMA 50. Trades rarely. Built for 4h.',

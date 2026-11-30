@@ -6,6 +6,7 @@ import { useApp } from '../lib/AppContext.jsx';
 import { CoinIcon, ActionBadge, FearGreed, Empty } from '../components/ui.jsx';
 import TradingStatus from '../components/TradingStatus.jsx';
 import RunningTrades from '../components/RunningTrades.jsx';
+import SmartSelector from '../components/SmartSelector.jsx';
 import { SetupChecklist, BotQuickControl } from '../components/ControlCenter.jsx';
 import { fmtUsd, fmtMoney, fmtPct, fmtPrice, fmtCompact, fmtQty, ago, tone, baseOf, quoteOf } from '../lib/format.js';
 
@@ -66,6 +67,8 @@ export default function Dashboard() {
       <TradingStatus bots={bots} trades={trades} />
 
       <BotQuickControl bots={bots} reload={reloadBots} />
+
+      <SmartSelector />
 
       <div className="grid g-wide">
         <div className="card">

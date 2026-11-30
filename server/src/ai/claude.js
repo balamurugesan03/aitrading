@@ -175,3 +175,32 @@ export async function reviewTrade(journalEntry) {
     return null;
   }
 }
+
+// ---- Smart Strategy Selector: explanation only ----
+// Claude explains a decision the deterministic engine already made. Its output is never used to open, size or
+// approve a trade (the hard risk rules decide), so an outage or an odd answer cannot change what the bot does.
+const SMART_SYSTEM = `You are the analysis layer of an automated crypto trading system. A deterministic rule engine has
+already classified the market regime, evaluated four strategies (trend following, range, breakout, pullback), applied
+cost-aware reward:risk and risk filters, and made a decision. You cannot change that decision.
+Write for the trader, in plain language, with the numbers you were given:
+1. Market: one or two sentences on the regime and what the timeframes show.
+2. Why this decision: why the selected strategy (or none) fits, and why rejected setups were rejected.
+3. Risk warnings: specific risks the rules may not capture (event risk, extended moves, thin liquidity, conflicting timeframes).
+At most 140 words. Never promise profits. Never suggest bypassing a rule.`;
+
+export async function explainSmartDecision(summary) {
+  if (!hasClaude()) return { available: false, error: 'ANTHROPIC_API_KEY not set' };
+  try {
+    const response = await getClient().messages.create({
+      model: config.claudeModel,
+      max_tokens: 1024,
+      system: SMART_SYSTEM,
+      messages: [{ role: 'user', content: `Decision (JSON):\n${JSON.stringify(summary)}` }],
+    });
+    if (response.stop_reason === 'refusal') return { available: true, error: 'Claude declined this request' };
+    const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
+    return { available: true, model: response.model, text };
+  } catch (err) {
+    return { available: true, error: describeError(err) };
+  }
+}

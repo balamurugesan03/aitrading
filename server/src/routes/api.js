@@ -30,6 +30,7 @@ import { runBacktest, benchmarkStrategies } from '../backtest/backtester.js';
 import { requireAdmin } from '../auth/middleware.js';
 import { audit } from '../notify.js';
 import { assertFeature, assertBotSlot } from '../billing/plans.js';
+import { assertSmartLiveAllowed } from './smart.js';
 
 const r = Router();
 // An exchange rejecting its API key replies 401 - never pass that on: the client treats 401 as an expired session and signs out.
@@ -136,7 +137,7 @@ r.get('/market/sentiment', wrap(async (_req, res) => res.json(await getFearGreed
 r.post('/ai/analyze', wrap(async (req, res) => {
   const { symbol, interval, strategy = 'adaptive', useClaude = false, mode = 'paper', threshold = 30, exchange, allowShort = false } = req.body || {};
   const e = exOf(exchange);
-  const signal = await analyze(sym(symbol), intv(interval), { strategy: getStrategy(strategy) ? strategy : 'adaptive', useClaude, forceClaude: useClaude, threshold: Number(threshold), exchange: e, allowShort: Boolean(allowShort) });
+  const signal = await analyze(sym(symbol), intv(interval), { strategy: getStrategy(strategy) ? strategy : 'adaptive', useClaude, forceClaude: useClaude, threshold: Number(threshold), exchange: e, allowShort: Boolean(allowShort), userId: uid(req), mode: modeOf(mode), explain: useClaude });
   signal.risk = await evaluateRisk(signal, { user: req.user, mode: modeOf(mode), exchange: e, leverage: req.body?.leverage }).catch((err) => ({ decision: 'ERROR', error: err.message, steps: [], gates: [] }));
   res.json(signal);
 }));
@@ -282,6 +283,9 @@ r.post('/bots', wrap(async (req, res) => {
   const data = applyAuto({}, applyAlternate({}, trailDefault({}, { ...BOT_DEFAULTS, ...pickBot(req.body || {}, req.user) }, req.body)));
   await assertBotSlot(req.user);
   if (data.mode === 'live') await assertFeature(req.user, 'liveTrading');
+  await assertSmartLiveAllowed(req.user, data);
+  // Smart Selector: daily candles unless the user picked a timeframe (1d was the only one that held up out-of-sample).
+  if (data.strategy === 'smart_selector' && !req.body?.interval) data.interval = '1d';
   if (!data.symbol) data.symbol = 'BTCUSDT';
   if (!ex(data.exchange).intervals.includes(data.interval)) throw bad(`${ex(data.exchange).name} does not support ${data.interval}`);
   if (data.strategy === 'grid' && !['15m', '1h', '30m', '4h'].includes(data.interval)) data.interval = '1h';
@@ -302,6 +306,7 @@ r.patch('/bots/:id', wrap(async (req, res) => {
   const bot = await ownBot(req);
   const patch = applyAuto(bot, applyAlternate(bot, trailDefault(bot, pickBot(req.body || {}, req.user), req.body)));
   if (patch.mode === 'live') await assertFeature(req.user, 'liveTrading');
+  await assertSmartLiveAllowed(req.user, { ...bot, ...patch });
   if (bot.position && ['symbol', 'mode', 'exchange', 'strategy'].some((k) => patch[k] !== undefined && patch[k] !== bot[k])) throw bad('Close the open position before changing symbol, mode, exchange or strategy');
   res.json(await db.bots.update(bot._id, patch));
 }));
@@ -322,6 +327,7 @@ r.post('/bots/:id/start', wrap(async (req, res) => {
   if (bot.mode === 'live') await assertFeature(req.user, 'liveTrading');
   const st = getStrategy(bot.strategy);
   if (st?.liveOnly && !hasClaude()) throw bad('This strategy needs ANTHROPIC_API_KEY on the server');
+  await assertSmartLiveAllowed(req.user, bot);
   const updated = await db.bots.update(bot._id, { status: 'running', lastCandleTime: null, pausedReason: null, reenter: false });
   startBot(bot._id);
   await audit(uid(req), 'bot.start', { name: bot.name, mode: bot.mode }, req);
