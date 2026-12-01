@@ -11,10 +11,11 @@ import { STRATEGY_LIBRARY, getStrategy } from '../ai/strategies.js';
 import { baseAsset } from '../ai/util.js';
 import { entryContext, journalClosedTrade } from '../ai/journal.js';
 import { snapshotEquity, valuePortfolio } from '../ai/portfolio.js';
-import { paperOrder, settlePaperPerps, getPaperBalances } from './paperBroker.js';
+import { paperOrder, settlePaperPerps, getPaperBalances, getPaperPerps } from './paperBroker.js';
 import { trailStop, trailStopShort } from './risk.js';
 import { evaluateRisk } from './riskEngine.js';
 import { buildGrid, gridActions, GRID_REGIMES, GRID_KILL_REGIMES } from './grid.js';
+import { gridPositionOf, liqPrice as fgLiqPrice, exitTrigger, initialCells, gridMoves, trailShift, openLevel, closeLevel } from './futuresGrid.js';
 import { getSettings, updateSettings, health, abnormalPrice, staleData, orderCooldown, markOrder } from './safety.js';
 import { notify } from '../notify.js';
 import { autoTune } from './autoMode.js';
@@ -641,6 +642,191 @@ async function gridTick(bot, user, price, closed, ind, regime, htfRegime) {
   if (changed) await db.bots.update(bot._id, { grid, position: gridPosition(grid), stats: bot.stats });
 }
 
+// ---- Futures Grid (Binance-style, USD-M perpetuals; logic in futuresGrid.js) ----
+// Runs every tick on the live price: SL / TP, the initial position, grid opens and closes, trailing. Orders are
+// market orders sent when price crosses a level, so fills pay the taker fee plus slippage (Binance's own grid
+// rests limit orders). Every order is persisted right after it fills, so a crash never repeats or loses one.
+const fgOpenSide = (g) => (g.direction === 'short' ? 'SELL' : 'BUY');
+const fgCloseSide = (g) => (g.direction === 'short' ? 'BUY' : 'SELL');
+function fgPositionView(bot, g) {
+  const pos = gridPositionOf(g);
+  if (!pos) return null;
+  const mmr = ex(bot.exchange).mmrOf?.(bot.symbol) ?? 0.01;
+  return {
+    side: g.direction, qty: pos.qty, cost: pos.cost, entry: pos.entry, leverage: g.leverage, liqPrice: fgLiqPrice(pos.entry, g.leverage, g.direction, mmr),
+    stopLoss: g.stopLossPrice || 0, takeProfit: g.takeProfitPrice || 0, initialStop: g.stopLossPrice || 0,
+    highest: g.upper, lowest: g.lower, openedAt: Math.min(...g.cells.filter((c) => c.filled).map((c) => c.at || g.startedAt)), gridLots: pos.cells, fgrid: true,
+  };
+}
+async function fgSave(bot, g, extra = {}) {
+  bot.fgrid = g;
+  await db.bots.update(bot._id, { fgrid: g, position: fgPositionView(bot, g), stats: bot.stats, ...extra });
+}
+function fgBook(bot, pnl) {
+  bot.stats = { trades: (bot.stats?.trades || 0) + 1, wins: (bot.stats?.wins || 0) + (pnl > 0 ? 1 : 0), pnl: (bot.stats?.pnl || 0) + pnl };
+}
+
+// Opens cells `idx` with one market order; the fill is split evenly across them.
+async function fgOpen(bot, user, g, idx, price, reason) {
+  if (!idx.length) return;
+  const { fill, trade } = await executeOrder({
+    user, bot, mode: bot.mode, exchange: bot.exchange, symbol: bot.symbol, side: fgOpenSide(g), quoteAmount: g.qtyPerGrid * idx.length * price,
+    short: g.direction === 'short', leverage: g.leverage, reason, extra: { fgrid: true, cells: idx },
+  });
+  const share = 1 / idx.length;
+  idx.forEach((i) => (g.cells[i] = { filled: true, qty: fill.qty * share, entry: fill.price, cost: fill.cost * share, at: Date.now() }));
+  g.fees = (g.fees || 0) + (fill.fee || 0);
+  await fgSave(bot, g);
+  await log(bot, 'trade', `${modeTag(bot)} Futures grid ${g.direction === 'short' ? 'SELL (open short)' : 'BUY (open long)'} ${fill.qty.toFixed(6)} @ ${fill.price.toFixed(4)} | ${reason}`, { tradeId: trade?._id });
+}
+
+// Closes one cell (or every filled cell when idx is a list) with one reduce-only market order.
+async function fgClose(bot, user, g, idx, reason, { matched = false } = {}) {
+  const cells = idx.filter((i) => g.cells[i]?.filled);
+  if (!cells.length) return 0;
+  const qty = cells.reduce((s, i) => s + g.cells[i].qty, 0);
+  const { fill, trade } = await executeOrder({
+    user, bot, mode: bot.mode, exchange: bot.exchange, symbol: bot.symbol, side: fgCloseSide(g), quantity: qty, short: g.direction === 'short', reason, extra: { fgrid: true, cells, ...(matched && { matched: cells.length }) },
+  });
+  const cost = cells.reduce((s, i) => s + g.cells[i].cost, 0);
+  const pnl = g.direction === 'short' ? cost - fill.cost : fill.cost - cost; // both sides include fees
+  await db.trades.update(trade._id, { pnl, pnlPct: (pnl / (cost / g.leverage)) * 100 });
+  cells.forEach((i) => (g.cells[i] = { filled: false, qty: 0, cost: 0, entry: 0, at: 0 }));
+  if (matched) { g.matched = (g.matched || 0) + cells.length; g.gridProfit = (g.gridProfit || 0) + pnl; }
+  g.fees = (g.fees || 0) + (fill.fee || 0);
+  fgBook(bot, pnl);
+  await fgSave(bot, g);
+  const ccy = await quoteOf(bot);
+  await log(bot, pnl >= 0 ? 'profit' : 'loss', `${modeTag(bot)} Futures grid ${g.direction === 'short' ? 'BUY (close short)' : 'SELL (close long)'} @ ${fill.price.toFixed(4)} | ${reason} | ${pnl >= 0 ? 'PROFIT' : 'LOSS'} ${signed(pnl)} ${ccy} | ${totalsText(bot.stats, ccy)}`, { pnl, mode: bot.mode, totalPnl: bot.stats.pnl, trades: bot.stats.trades, wins: bot.stats.wins });
+  return pnl;
+}
+
+const fgFilled = (g) => g.cells.map((c, i) => (c.filled ? i : -1)).filter((i) => i >= 0);
+
+// Closes the whole grid position and stops the bot (stop-loss, take-profit, manual close, kill switch).
+async function fgCloseAll(bot, user, reason, { stop = true } = {}) {
+  const g = bot.fgrid;
+  if (g && fgFilled(g).length) await fgClose(bot, user, g, fgFilled(g), reason);
+  if (stop) {
+    stopTimer(bot._id);
+    await db.bots.update(bot._id, { status: 'stopped', pausedReason: reason });
+    events.emit('bot', { botId: bot._id, userId: bot.userId, status: 'stopped' });
+  }
+  await log(bot, 'warn', `Futures grid ${stop ? 'stopped' : 'closed'}: ${reason}`);
+  notify(user._id, { type: 'warn', title: `${bot.name}: futures grid ${stop ? 'stopped' : 'closed'}`, body: reason, important: bot.mode === 'live' });
+}
+
+// The exchange position is gone while the grid still holds cells: liquidated (or closed outside the bot).
+async function fgPositionGone(bot, user) {
+  const g = bot.fgrid;
+  const filled = fgFilled(g);
+  if (!filled.length) return false;
+  let held;
+  if (bot.mode === 'paper') {
+    await settlePaperPerps(user._id, bot.exchange);
+    held = (await getPaperBalances(user._id, bot.exchange))[bot.symbol] || 0;
+  } else {
+    const { client } = await tradingFor(user, bot.exchange);
+    held = (await client.positionInfo(bot.symbol))?.qty || 0;
+  }
+  if (g.direction === 'short' ? held < 0 : held > 0) return false;
+  const pos = gridPositionOf(g);
+  const liq = (await db.trades.find({ userId: user._id, mode: bot.mode, exchange: bot.exchange, symbol: bot.symbol }, { sort: { time: -1 }, limit: 5 }))
+    .find((t) => t.liquidation && t.time >= Math.min(...filled.map((i) => g.cells[i].at || 0)));
+  const pnl = liq?.pnl ?? -((pos.qty * pos.entry) / g.leverage);
+  if (liq) events.emit('trade', await db.trades.update(liq._id, { botId: bot._id, botName: bot.name }));
+  fgBook(bot, pnl);
+  g.cells = g.cells.map(() => ({ filled: false, qty: 0, cost: 0, entry: 0, at: 0 }));
+  stopTimer(bot._id);
+  await fgSave(bot, g, { status: 'stopped', pausedReason: liq || bot.mode === 'paper' ? 'Liquidated' : 'Position closed outside the bot' });
+  await log(bot, 'loss', `${modeTag(bot)} Futures grid position ${liq || bot.mode === 'paper' ? 'LIQUIDATED' : 'no longer on the exchange'} (${g.leverage}x) - LOSS ${signed(pnl)} | bot stopped`, { pnl, mode: bot.mode, totalPnl: bot.stats.pnl });
+  notify(user._id, { type: 'loss', title: `${bot.name}: futures grid liquidated`, body: `${bot.symbol} ${g.direction} ${g.leverage}x - PnL ${pnl.toFixed(2)} USDT`, important: true });
+  events.emit('bot', { botId: bot._id, userId: bot.userId, status: 'stopped' });
+  return true;
+}
+
+// Funding ("overnight" fee every 8h on perpetuals) paid / received by the grid's position, and a PNL-over-time
+// point every 5 minutes (realized + unrealized + funding) for the bot's PNL chart.
+const FG_HISTORY_MS = 5 * 60 * 1000;
+const FG_HISTORY_MAX = 4000; // ~14 days at 5 min
+const fgLiveFundingAt = new Map();
+export function fgUnrealized(g, price) {
+  const pos = gridPositionOf(g);
+  if (!pos || !(price > 0)) return 0;
+  return g.direction === 'short' ? pos.qty * (pos.entry - price) : pos.qty * (price - pos.entry);
+}
+async function fgFundingAndHistory(bot, user, g, price) {
+  let changed = false;
+  try {
+    if (bot.mode === 'paper') {
+      // The paper broker accumulates funding per open position (perps[symbol].fundingPaid, positive = paid).
+      const paid = (await getPaperPerps(user._id, bot.exchange))[bot.symbol]?.fundingPaid || 0;
+      const seen = g.fundingSeen || 0;
+      if (paid !== seen) {
+        if (paid > seen) g.funding = (g.funding || 0) - (paid - seen);
+        else if (paid < seen && paid !== 0) g.funding = (g.funding || 0) - paid; // a new position started counting from 0
+        g.fundingSeen = paid;
+        changed = true;
+      }
+    } else if (Date.now() - (fgLiveFundingAt.get(bot._id) || 0) > 10 * 60 * 1000) {
+      fgLiveFundingAt.set(bot._id, Date.now());
+      const { client } = await tradingFor(user, bot.exchange);
+      if (typeof client.fundingIncome === 'function') {
+        const rows = await client.fundingIncome(bot.symbol, (g.fundingAt || g.startedAt || Date.now()) + 1);
+        if (rows.length) {
+          g.funding = (g.funding || 0) + rows.reduce((s, r) => s + r.amount, 0);
+          g.fundingAt = Math.max(...rows.map((r) => r.time));
+          changed = true;
+        }
+      }
+    }
+  } catch { /* funding is informational: never block trading on it */ }
+  const lastPt = g.pnlHistory?.at(-1);
+  if (g.started && (!lastPt || Date.now() - lastPt.t >= FG_HISTORY_MS)) {
+    const pnl = (bot.stats?.pnl || 0) + fgUnrealized(g, price) + (g.funding || 0);
+    g.pnlHistory = [...(g.pnlHistory || []), { t: Date.now(), pnl: +pnl.toFixed(6), price }].slice(-FG_HISTORY_MAX);
+    changed = true;
+  }
+  if (changed) await fgSave(bot, g);
+}
+
+async function fgridTick(bot, user, price) {
+  return withLock(bot._id, async () => {
+    bot = await db.bots.findOne({ _id: bot._id });
+    if (!bot || bot.status !== 'running' || !bot.fgrid) return;
+    bot.exchange ||= 'bperp';
+    const g = bot.fgrid;
+    const settings = await getSettings(user._id);
+    if (await fgPositionGone(bot, user)) return;
+    await fgFundingAndHistory(bot, user, g, price);
+    const trig = exitTrigger(g, price);
+    if (trig) return fgCloseAll(bot, user, `${trig} at ${price}`);
+    if (!settings.tradingEnabled) return;
+    if (!g.started) {
+      g.started = true;
+      g.startedAt = Date.now();
+      const init = initialCells(g, price);
+      if (init.length) await fgOpen(bot, user, g, init, price, `Initial position: ${init.length} grid${init.length > 1 ? 's' : ''}`);
+      else await fgSave(bot, g);
+      await log(bot, 'info', `Futures grid started: ${g.direction.toUpperCase()} ${g.lower}-${g.upper}, ${g.grids} grids (${g.mode}), ${g.leverage}x, ${g.investment} USDT margin${g.trailing ? `, trailing ${g.direction === 'short' ? 'down' : 'up'}` : ''}`);
+      lastPrice.set(bot._id, price);
+      return;
+    }
+    const prev = lastPrice.get(bot._id) ?? price;
+    const { open, close } = gridMoves(g, prev, price);
+    for (const i of close) await fgClose(bot, user, g, [i], `Grid ${g.direction === 'short' ? 'cover' : 'sell'} level ${closeLevel(g, i)}`, { matched: true });
+    for (const i of open) await fgOpen(bot, user, g, [i], price, `Grid ${g.direction === 'short' ? 'sell' : 'buy'} level ${openLevel(g, i)}`);
+    const before = [g.lower, g.upper];
+    const ni = trailShift(g, price);
+    if (g.lower !== before[0]) {
+      await fgSave(bot, g);
+      await log(bot, 'info', `Trailing ${g.direction === 'short' ? 'down' : 'up'}: range moved to ${g.lower}-${g.upper}`);
+      if (ni >= 0) await fgOpen(bot, user, g, [ni], price, `Trailing ${g.direction === 'short' ? 'down' : 'up'}`);
+    }
+    lastPrice.set(bot._id, price); // only after every order went through, so a failed order is retried next tick
+  });
+}
+
 const INTERVAL_SEC = { '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '1d': 86400 };
 
 async function pauseBot(bot, reason) {
@@ -848,7 +1034,7 @@ async function smartPartial(bot, user, px) {
 
 async function guardPosition(botId, { throttle = false } = {}) {
   const bot = await db.bots.findOne({ _id: botId });
-  if (!bot || bot.status !== 'running' || !bot.position || bot.grid || bot.strategy === 'grid') return false;
+  if (!bot || bot.status !== 'running' || !bot.position || bot.grid || bot.fgrid || bot.strategy === 'grid' || bot.strategy === 'futures_grid') return false;
   // Live: the candle loop first checks the position against the exchange after a (re)start (reconcileLive).
   if (bot.mode === 'live' && !reconciled.has(botId)) return false;
   bot.exchange ||= 'binance';
@@ -916,6 +1102,17 @@ async function tick(botId) {
     // Exchanges with trading hours (NSE forex): nothing can be traded while closed; positions are held overnight.
     const adapter = ex(bot.exchange);
     if (adapter.marketOpen && !adapter.marketOpen()) return;
+
+    // Futures Grid: trades on the live price every tick (no candles, no AI analysis).
+    if (bot.strategy === 'futures_grid') {
+      const px = +(await adapter.getPrice(bot.symbol));
+      if (!(px > 0)) return warnOnce(bot, 'price', `No live price for ${bot.symbol}`);
+      await fgridTick(bot, user, px);
+      errorCount.set(botId, 0);
+      const fresh = await db.bots.findOne({ _id: botId });
+      events.emit('position', { botId, userId: bot.userId, price: px, position: fresh?.position || null, fgrid: fresh?.fgrid || null });
+      return;
+    }
 
     const candlesAll = await fetchCandles(bot.exchange, bot.symbol, bot.interval, 500);
     const closed = candlesAll.slice(0, -1);
@@ -1156,6 +1353,7 @@ export async function closeBotPosition(botId, userId) {
   if (!bot || bot.userId !== userId) throw Object.assign(new Error('Bot not found'), { status: 404 });
   if (!bot.position) throw Object.assign(new Error('No open position'), { status: 400 });
   const user = await getUser(bot.userId);
+  if (bot.fgrid) return withLock(bot._id, async () => fgCloseAll(await db.bots.findOne({ _id: botId }), user, 'Manual close (bot stopped)'));
   if (bot.grid?.lots?.length) {
     await gridSellAllExternal(bot, user, 'Manual close');
     return;
@@ -1200,7 +1398,8 @@ export async function killSwitch(userId, reason = 'Manual kill switch') {
   for (const b of await db.bots.find({ userId })) {
     if (!b.position) continue;
     try {
-      if (b.grid?.lots?.length) await gridSellAllExternal(b, user, `Kill switch: ${reason}`);
+      if (b.fgrid) await fgCloseAll(b, user, `Kill switch: ${reason}`, { stop: false });
+      else if (b.grid?.lots?.length) await gridSellAllExternal(b, user, `Kill switch: ${reason}`);
       else await closePosition(b, user, await ex(b.exchange).getPrice(b.symbol), `Kill switch: ${reason}`);
       report.closed.push(b.name);
     } catch (err) {

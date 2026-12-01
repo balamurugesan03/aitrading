@@ -304,6 +304,11 @@ r.post('/bots', wrap(async (req, res) => {
 
 r.patch('/bots/:id', wrap(async (req, res) => {
   const bot = await ownBot(req);
+  // Futures Grid bots keep their grid settings (create a new grid to change them); only the name can change here.
+  if (bot.strategy === 'futures_grid') {
+    if (Object.keys(req.body || {}).some((k) => k !== 'name')) throw bad('A Futures Grid bot cannot be edited - stop it and create a new grid with the new settings');
+    return res.json(await db.bots.update(bot._id, { name: String(req.body.name || bot.name).slice(0, 60) }));
+  }
   const patch = applyAuto(bot, applyAlternate(bot, trailDefault(bot, pickBot(req.body || {}, req.user), req.body)));
   if (patch.mode === 'live') await assertFeature(req.user, 'liveTrading');
   await assertSmartLiveAllowed(req.user, { ...bot, ...patch });
@@ -430,7 +435,7 @@ r.post('/portfolio/reset', wrap(async (req, res) => {
   const same = (exchange) => accountOf(exchange) === account;
   const paperBots = (await db.bots.find({ userId, mode: 'paper' })).filter((b) => same(b.exchange));
   if (paperBots.some((b) => b.status === 'running')) throw bad('Stop the paper bots of this account before resetting');
-  for (const b of paperBots) await db.bots.update(b._id, { position: null, grid: null, stats: { trades: 0, wins: 0, pnl: 0 } });
+  for (const b of paperBots) await db.bots.update(b._id, { position: null, grid: null, ...(b.fgrid && { fgrid: { ...b.fgrid, started: false, cells: b.fgrid.cells.map(() => ({ filled: false, qty: 0, cost: 0, entry: 0, at: 0 })) } }), stats: { trades: 0, wins: 0, pnl: 0 } });
   if (!fx) for (const cp of await db.copyPositions.find({ followerId: userId, mode: 'paper' })) await db.copyPositions.remove(cp._id);
   const amount = Number(req.body?.amount) || walletFor(e).start();
   if (req.body?.clearHistory) {

@@ -16,6 +16,7 @@ import socialRoutes, { loadCustomStrategies } from './routes/social.js';
 import brokerRoutes, { brokersPublic } from './routes/brokers.js';
 import optionRoutes from './routes/options.js';
 import smartRoutes from './routes/smart.js';
+import fgridRoutes from './routes/fgrid.js';
 import { startOptionsManager, optionEvents } from './options/service.js';
 import { resumeOptionBots, stopAllOptionBots } from './options/bot.js';
 import { events, resumeRunningBots, stopAllBots } from './bot/engine.js';
@@ -89,6 +90,7 @@ function mountApi(prefix) {
   app.use(prefix, brokerRoutes);
   app.use(prefix, optionRoutes);
   app.use(prefix, smartRoutes); // Smart Strategy Selector
+  app.use(prefix, fgridRoutes); // Futures Grid (Binance-style)
   app.use(prefix, adminRoutes);
   app.use(prefix, socialRoutes);
   app.use(prefix, api);

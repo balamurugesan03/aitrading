@@ -10,6 +10,7 @@ import Terminal from './pages/Terminal.jsx';
 import Options from './pages/Options.jsx';
 import Scanner from './pages/Scanner.jsx';
 import Bots from './pages/Bots.jsx';
+import FuturesGrid from './pages/FuturesGrid.jsx';
 import Backtest from './pages/Backtest.jsx';
 import Assistant from './pages/Assistant.jsx';
 import HistoryPage from './pages/History.jsx';
@@ -40,6 +41,7 @@ function Gate() {
         <Route path="/options" element={<Options />} />
         <Route path="/scanner" element={<Scanner />} />
         <Route path="/bots" element={<Bots />} />
+        <Route path="/futures-grid" element={<FuturesGrid />} />
         <Route path="/backtest" element={<Backtest />} />
         <Route path="/assistant" element={<Assistant />} />
         <Route path="/history" element={<HistoryPage />} />

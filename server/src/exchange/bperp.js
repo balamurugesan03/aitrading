@@ -231,6 +231,11 @@ function tradingClient(creds) {
       params.reduceOnly = 'true';
       return filled(symbol, await signed('POST', '/fapi/v1/order', params), side);
     },
+    // Funding fees paid (negative) / received (positive) on `symbol` since startTime (ms), oldest first.
+    async fundingIncome(symbol, startTime) {
+      const rows = await signed('GET', '/fapi/v1/income', { symbol, incomeType: 'FUNDING_FEE', startTime: Math.floor(startTime), limit: 1000 });
+      return (rows || []).map((r) => ({ time: +r.time, amount: +r.income }));
+    },
     async shortUnits(symbol) {
       return Math.max(0, -(await positionAmt(symbol)));
     },

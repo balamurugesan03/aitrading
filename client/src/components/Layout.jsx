@@ -4,6 +4,7 @@ import {
   Home as HomeIcon, LayoutDashboard, CandlestickChart, Radar, Bot, FlaskConical, MessageSquareText, History, Settings,
   PieChart, Globe2, Library, NotebookPen, BrainCircuit, ShieldCheck, OctagonX, Power, Bell, Users, Store,
   UserCircle, Code2, Crown, LogOut, Download, Layers, Menu, X, Eye, EyeOff, Info,
+  Grid3x3,
 } from 'lucide-react';
 import { useApp } from '../lib/AppContext.jsx';
 import { useBinanceStream, useLocalState } from '../lib/hooks.js';
@@ -19,6 +20,7 @@ const NAV = [
   { to: '/history', label: 'P&L History', icon: History, group: 'Overview', simple: true, tab: 'P&L', help: 'How much you invested, how much came back, profit or loss - and why. Pick any time range.' },
   { to: '/portfolio', label: 'Portfolio AI', icon: PieChart, group: 'Overview', help: 'What you hold, how it is spread, and how risky the mix is.' },
   { to: '/bots', label: 'My AI Bots', icon: Bot, group: 'Trade', simple: true, tab: 'Bots', help: 'Create, start and stop the bots that trade for you. Start in Paper mode to practise with fake money.' },
+  { to: '/futures-grid', label: 'Futures Grid', icon: Grid3x3, group: 'Trade', help: 'Binance-style futures grid bot: set a price range and number of grids; it buys low and sells high inside the range (Long / Short, leverage, Trailing Up).' },
   { to: '/terminal', label: 'AI Terminal', icon: CandlestickChart, group: 'Trade', simple: true, tab: 'Trade', help: 'Chart + AI signal for one coin. Buy or sell by hand here.' },
   { to: '/scanner', label: 'AI Scanner', icon: Radar, group: 'Trade', help: 'Scans many coins and lists the best setups right now.' },
   { to: '/options', label: 'Options (NSE)', icon: Layers, group: 'Trade', help: 'NSE index options as defined-risk strategies.' },
