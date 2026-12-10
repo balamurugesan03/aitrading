@@ -23,10 +23,14 @@ const SPOTS = [
   { x: 48, y: 52, s: 44, d: 10, t: 25 }, { x: 96, y: 34, s: 32, d: 11, t: 19 },
 ];
 
+// Fewer coins on low-power devices (4 cores or less) and on phones.
+const LOW_POWER = typeof navigator !== 'undefined' && ((navigator.hardwareConcurrency || 8) <= 4 || window.innerWidth < 900);
+const ACTIVE = LOW_POWER ? SPOTS.slice(0, 6) : SPOTS;
+
 function CoinBackground() {
   return (
     <div className="coin-bg" aria-hidden="true">
-      {SPOTS.map((p, i) => {
+      {ACTIVE.map((p, i) => {
         const c = COINS[i % COINS.length];
         return (
           <div

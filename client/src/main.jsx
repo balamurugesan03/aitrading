@@ -2,6 +2,19 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import './styles.css';
+
+// While the page scrolls, pause decorative background animations so the browser
+// spends every frame on scrolling (class is removed ~140ms after scrolling stops).
+{
+  let scrollTimer = 0;
+  const root = document.documentElement;
+  const onScroll = () => {
+    if (!scrollTimer) root.classList.add('is-scrolling');
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => { root.classList.remove('is-scrolling'); scrollTimer = 0; }, 140);
+  };
+  window.addEventListener('scroll', onScroll, { passive: true, capture: true });
+}
 import { AppProvider, useApp } from './lib/AppContext.jsx';
 import Layout from './components/Layout.jsx';
 import Dashboard from './pages/Dashboard.jsx';
