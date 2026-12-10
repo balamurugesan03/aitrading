@@ -6,9 +6,12 @@ import { useLocalState, useServerEvents } from './hooks.js';
 
 const Ctx = createContext(null);
 
-const DEFAULT_BRANDING = { appName: 'VelocityX', tagline: 'Crypto Trading', logoText: 'VX', primary: '#2f8cff', accent: '#ff9a3c', poweredBy: true };
+const DEFAULT_BRANDING = { appName: 'VelocityX', tagline: 'Crypto Trading', logoText: 'VX', primary: '#F7931A', accent: '#D9A52E', poweredBy: true };
+// The original stock colours (blue/orange) predate the orange-gold theme: treat them as "use the theme".
+const LEGACY_COLORS = { '#2f8cff': '#F7931A', '#ff9a3c': '#D9A52E' };
 
-function applyBranding(b) {
+function applyBranding(raw) {
+  const b = { ...raw, primary: LEGACY_COLORS[raw.primary?.toLowerCase()] || raw.primary, accent: LEGACY_COLORS[raw.accent?.toLowerCase()] || raw.accent };
   const root = document.documentElement;
   root.style.setProperty('--accent', b.primary);
   root.style.setProperty('--accent-2', b.accent);

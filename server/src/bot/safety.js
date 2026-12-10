@@ -24,7 +24,7 @@ export const DEFAULT_RISK = {
 };
 
 export const DEFAULT_BRANDING = {
-  appName: 'VelocityX', tagline: 'Crypto Trading', logoText: 'VX', primary: '#2f8cff', accent: '#ff9a3c',
+  appName: 'VelocityX', tagline: 'Crypto Trading', logoText: 'VX', primary: '#F7931A', accent: '#D9A52E',
   supportEmail: '', poweredBy: true,
 };
 

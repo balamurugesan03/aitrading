@@ -3,6 +3,7 @@ import { ShieldCheck, Brain, Bot, LineChart } from 'lucide-react';
 import { api } from '../lib/api.js';
 import { useApp } from '../lib/AppContext.jsx';
 import { Field, Spinner } from '../components/ui.jsx';
+import CoinBackground from '../components/CoinBackground.jsx';
 
 // Forgot password: a 6-digit code is sent to the owner's Telegram (when Telegram alerts are connected).
 // Without Telegram, the offline reset is changing ADMIN_PASSWORD in server/.env and restarting.
@@ -88,6 +89,7 @@ export default function Auth() {
 
   return (
     <div className="auth-wrap">
+      <CoinBackground />
       <div className="auth-hero">
         <div className="brand" style={{ padding: 0 }}>
           <img className="brand-img" src="/logo.png" alt={branding.appName} style={{ width: 72, height: 72 }} />

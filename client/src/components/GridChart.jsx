@@ -53,14 +53,14 @@ export default function GridChart({ symbol, levels = [], trades = [], range, hei
   useEffect(() => {
     const c = createChart(box.current, {
       autoSize: true, height,
-      layout: { background: { color: 'transparent' }, textColor: '#9a8fae', fontSize: 11 },
+      layout: { background: { color: 'transparent' }, textColor: '#999999', fontSize: 11 },
       grid: { vertLines: { color: 'rgba(148,163,199,0.06)' }, horzLines: { color: 'rgba(148,163,199,0.06)' } },
       crosshair: { mode: CrosshairMode.Normal },
-      rightPriceScale: { borderColor: 'rgba(148,163,199,0.15)' },
-      timeScale: { borderColor: 'rgba(148,163,199,0.15)', timeVisible: true, secondsVisible: false },
+      rightPriceScale: { borderColor: 'rgba(247,147,26,0.18)' },
+      timeScale: { borderColor: 'rgba(247,147,26,0.18)', timeVisible: true, secondsVisible: false },
     });
     chart.current = c;
-    s.current.candles = c.addCandlestickSeries({ upColor: '#16c784', downColor: '#ea3943', borderVisible: false, wickUpColor: '#16c784', wickDownColor: '#ea3943' });
+    s.current.candles = c.addCandlestickSeries({ upColor: '#22C55E', downColor: '#E74C3C', borderVisible: false, wickUpColor: '#22C55E', wickDownColor: '#E74C3C' });
     const opt = { priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false };
     s.current.up = c.addLineSeries({ ...opt, color: 'rgba(110,168,255,0.7)', lineWidth: 1 });
     s.current.mb = c.addLineSeries({ ...opt, color: 'rgba(232,200,114,0.7)', lineWidth: 1 });
@@ -93,7 +93,7 @@ export default function GridChart({ symbol, levels = [], trades = [], range, hei
     const line = (arr) => candles.map((c, i) => (arr[i] == null ? null : { time: c.time, value: arr[i] })).filter(Boolean);
     s.current.up.setData(line(bb.up)); s.current.mb.setData(line(bb.mb)); s.current.dn.setData(line(bb.dn));
     const st = supertrend(candles);
-    s.current.st.setData(candles.map((c, i) => (st[i] ? { time: c.time, value: st[i].value, color: st[i].trend === 1 ? '#16c784' : '#ea3943' } : null)).filter(Boolean));
+    s.current.st.setData(candles.map((c, i) => (st[i] ? { time: c.time, value: st[i].value, color: st[i].trend === 1 ? '#22C55E' : '#E74C3C' } : null)).filter(Boolean));
     // Bot fills as markers, snapped to the candle they happened in.
     const t0 = candles[0].time;
     const step = candles.length > 1 ? candles[1].time - candles[0].time : 60;
@@ -103,7 +103,7 @@ export default function GridChart({ symbol, levels = [], trades = [], range, hei
       .map((t) => {
         const time = candles[Math.min(candles.length - 1, Math.floor((t.sec - t0) / step))]?.time;
         const buy = t.side === 'BUY';
-        return { time, position: buy ? 'belowBar' : 'aboveBar', color: t.liquidation ? '#ff5fa2' : buy ? '#16c784' : '#ea3943', shape: buy ? 'arrowUp' : 'arrowDown', text: t.liquidation ? 'LIQ' : buy ? 'B' : 'S' };
+        return { time, position: buy ? 'belowBar' : 'aboveBar', color: t.liquidation ? '#ff5fa2' : buy ? '#22C55E' : '#E74C3C', shape: buy ? 'arrowUp' : 'arrowDown', text: t.liquidation ? 'LIQ' : buy ? 'B' : 'S' };
       })
       .filter((m) => m.time)
       .sort((a, b) => a.time - b.time);
@@ -136,7 +136,7 @@ export default function GridChart({ symbol, levels = [], trades = [], range, hei
         <span>UP <b style={{ color: 'rgba(110,168,255,1)' }}>●</b> {fmt(legend?.up)}</span>
         <span>MB <b style={{ color: 'rgba(232,200,114,1)' }}>●</b> {fmt(legend?.mb)}</span>
         <span>DN <b style={{ color: 'rgba(110,168,255,1)' }}>●</b> {fmt(legend?.dn)}</span>
-        <span>SUPERTREND(10, 3) <b style={{ color: '#16c784' }}>●</b>/<b style={{ color: '#ea3943' }}>●</b> {fmt(legend?.st)}</span>
+        <span>SUPERTREND(10, 3) <b style={{ color: '#22C55E' }}>●</b>/<b style={{ color: '#E74C3C' }}>●</b> {fmt(legend?.st)}</span>
         <span className="dim">B / S = this bot's buys / sells · dotted = grid levels</span>
       </div>
       {err && <div className="alert small">{err}</div>}

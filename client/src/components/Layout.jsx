@@ -4,13 +4,14 @@ import {
   Home as HomeIcon, LayoutDashboard, CandlestickChart, Radar, Bot, FlaskConical, MessageSquareText, History, Settings,
   PieChart, Globe2, Library, NotebookPen, BrainCircuit, ShieldCheck, OctagonX, Power, Bell, Users, Store,
   UserCircle, Code2, Crown, LogOut, Download, Layers, Menu, X, Eye, EyeOff, Info,
-  Grid3x3,
+  Grid3x3, LayoutGrid, Cpu, Bitcoin, Wallet, Lock, LockOpen, BarChart3,
 } from 'lucide-react';
 import { useApp } from '../lib/AppContext.jsx';
 import { useBinanceStream, useLocalState } from '../lib/hooks.js';
 import { api } from '../lib/api.js';
 import { Seg, Spinner } from './ui.jsx';
 import { SidebarTradingStatus } from './TradingStatus.jsx';
+import CoinBackground from './CoinBackground.jsx';
 import { fmtPrice, fmtPct, baseOf, ago } from '../lib/format.js';
 
 // simple: shown in the "Simple view" sidebar (the default). help: the one-line "what is this page" shown above every page.
@@ -46,15 +47,21 @@ function TickerStrip() {
   useBinanceStream(STRIP.map((s) => `${s.toLowerCase()}@miniTicker`), (d) =>
     setT((prev) => ({ ...prev, [d.s]: { price: +d.c, change: ((+d.c - +d.o) / +d.o) * 100 } })),
   );
-  return (
-    <div className="ticker-strip">
+  const group = (dup) => (
+    <div className="lt-group" aria-hidden={dup || undefined}>
       {STRIP.map((s) => (
-        <span key={s}>
-          <b>{baseOf(s)}</b>{' '}
-          <span className="mono">{t[s] ? fmtPrice(t[s].price) : '…'}</span>{' '}
+        <span key={s} className="lt-item">
+          <b>{baseOf(s)}</b>
+          <span className="mono">{t[s] ? fmtPrice(t[s].price) : '…'}</span>
           <span className={`mono ${t[s]?.change >= 0 ? 'up' : 'down'}`}>{t[s] ? fmtPct(t[s].change) : ''}</span>
         </span>
       ))}
+    </div>
+  );
+  return (
+    <div className="ticker-strip">
+      <span className="live-pill"><i />LIVE</span>
+      <div className="lt-viewport"><div className="lt-track">{group(false)}{group(true)}</div></div>
     </div>
   );
 }
@@ -97,6 +104,21 @@ function KillSwitch() {
   );
 }
 
+// Paper / Live switch as a lock: locked = paper (practice money), open = live orders.
+function ModeLock() {
+  const { mode, setMode } = useApp();
+  const live = mode === 'live';
+  const flip = () => {
+    if (live) setMode('paper');
+    else if (confirm('Switch to LIVE mode?\n\nNew orders will use your connected exchange keys. Live connections trade REAL money.')) setMode('live');
+  };
+  return (
+    <button className={`hb tb-lock ${live ? 'is-live' : ''}`} onClick={flip} aria-label={live ? 'Live mode (tap for Paper)' : 'Paper mode (tap for Live)'} title={live ? 'LIVE mode - tap to switch to Paper' : 'Paper mode - tap to switch to Live'}>
+      {live ? <LockOpen size={17} /> : <Lock size={17} />}
+    </button>
+  );
+}
+
 function Notifications() {
   const { me, refreshMe } = useApp();
   const [open, setOpen] = useState(false);
@@ -113,7 +135,7 @@ function Notifications() {
   };
   return (
     <div className="tb-notif" style={{ position: 'relative' }} ref={ref}>
-      <button className="btn ghost icon-btn icon-bubble" onClick={toggle} aria-label="Notifications">
+      <button className="hb icon-bubble" onClick={toggle} aria-label="Notifications">
         <Bell size={17} />{me?.unread > 0 && <span className="count">{me.unread > 99 ? '99+' : me.unread}</span>}
       </button>
       {open && (
@@ -138,14 +160,16 @@ function UserMenu() {
   const ref = useClickAway(() => setOpen(false));
   return (
     <div className="tb-user" style={{ position: 'relative' }} ref={ref}>
-      <button className="btn ghost" onClick={() => setOpen(!open)} style={{ padding: '5px 8px' }}>
-        <span className="coin-icon" style={{ width: 28, height: 28, background: 'linear-gradient(135deg,var(--accent),var(--accent-2))' }}>{(user?.name || '?').slice(0, 1).toUpperCase()}</span>
+      <button className="avatar-btn" onClick={() => setOpen(!open)} aria-label="Profile and settings">
+        <span className="avatar">{(user?.name || '?').slice(0, 1).toUpperCase()}</span>
+        <span className="avatar-gear"><Settings size={9} strokeWidth={2.6} /></span>
       </button>
       {open && (
         <div className="dropdown" style={{ width: 260 }}>
           <div className="item"><span className="bold">{user?.name}</span><span className="tiny muted">{user?.email}</span></div>
           <div className="divider" />
           <Link className="item" to="/account" onClick={() => setOpen(false)}>Account &amp; security</Link>
+          <Link className="item" to="/settings" onClick={() => setOpen(false)}>Settings</Link>
           {user?.role === 'admin' && <Link className="item" to="/admin" onClick={() => setOpen(false)}>Admin panel</Link>}
           <button className="item down" onClick={logout}><span className="row" style={{ gap: 8 }}><LogOut size={14} /> Sign out</span></button>
         </div>
@@ -165,7 +189,13 @@ function InstallButton() {
   return <button className="btn sm ghost tb-install" onClick={() => { prompt.prompt(); setPrompt(null); }} title="Install as an app"><Download size={14} /> <span className="hide-sm">Install app</span></button>;
 }
 
-const TABS = ['/', '/terminal', '/bots', '/history'];
+// Bottom navigation (mobile). The fifth slot opens the full menu.
+const TABS = [
+  { to: '/', label: 'Home', icon: LayoutGrid },
+  { to: '/bots', label: 'Bots', icon: Cpu },
+  { to: '/terminal', label: 'Trade', icon: Bitcoin },
+  { to: '/history', label: 'Wallet', icon: Wallet },
+];
 
 export default function Layout() {
   const { mode, setMode, status, user, branding, exchange, setExchange } = useApp();
@@ -193,6 +223,7 @@ export default function Layout() {
 
   return (
     <div className="app">
+      <CoinBackground />
       {drawer && <div className="drawer-bg" onClick={() => setDrawer(false)} />}
       <aside className={`sidebar ${drawer ? 'open' : ''}`}>
         <button className="btn ghost icon-btn drawer-close" onClick={() => setDrawer(false)} aria-label="Close menu"><X size={18} /></button>
@@ -202,6 +233,12 @@ export default function Layout() {
             <div className="brand-name">{branding.appName}</div>
             <div className="brand-sub">{branding.tagline}</div>
           </div>
+        </div>
+        <div className="drawer-controls">
+          <select className="select" value={exchange} onChange={(e) => setExchange(e.target.value)} aria-label="Exchange">
+            {(status?.exchanges || [{ id: 'binance', name: 'Binance' }]).filter((e) => e.market !== 'options').map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+          </select>
+          <InstallButton />
         </div>
         <nav className="nav" style={{ overflowY: 'auto', flex: 1 }}>
           {groups.map((g) => (
@@ -231,22 +268,28 @@ export default function Layout() {
       <div className="main">
         <header className="topbar">
           <button className="btn ghost icon-btn menu-btn" onClick={() => setDrawer(true)} aria-label="Open menu"><Menu size={20} /></button>
+          <button className="tb-brand" onClick={() => setDrawer(true)} aria-label="Open menu">
+            <span className="tb-logo"><Bitcoin size={22} strokeWidth={2.4} /></span>
+            <span className="tb-brand-text"><b>{branding.appName}</b><small>{current && current.to !== '/' ? current.label : branding.tagline}</small></span>
+          </button>
           <h1>{current?.label || branding.appName}</h1>
           <TickerStrip />
           <select className="select exchange-pick" style={{ width: 160, padding: '7px 28px 7px 10px' }} value={exchange} onChange={(e) => setExchange(e.target.value)} title="Exchange for market data, scanner and new bots">
             {(status?.exchanges || [{ id: 'binance', name: 'Binance' }]).filter((e) => e.market !== 'options').map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
           </select>
           <span title="Paper = practice with fake money. Live = real orders on your connected exchange." style={{ display: 'contents' }}><Seg className="mode tb-mode" value={mode} onChange={setMode} options={[{ value: 'paper', label: 'Paper' }, { value: 'live', label: 'Live' }]} /></span>
-          <InstallButton />
+          <span className="tb-install-wrap"><InstallButton /></span>
+          <ModeLock />
+          <Link className="hb tb-chart" to="/dashboard" aria-label="Dashboard and statistics" title="Dashboard"><BarChart3 size={17} /></Link>
           <Notifications />
           <UserMenu />
           <KillSwitch />
         </header>
         <nav className="tabbar">
-          {TABS.map((to) => nav.find((n) => n.to === to)).filter(Boolean).map((n) => (
-            <NavLink key={n.to} to={n.to} end={n.to === '/'}><n.icon size={20} /><span>{n.tab || n.label}</span></NavLink>
+          {TABS.map((n) => (
+            <NavLink key={n.to} to={n.to} end={n.to === '/'}><span className="tab-ico"><n.icon size={20} /></span><span className="tab-lbl">{n.label}</span></NavLink>
           ))}
-          <button className={drawer ? 'active' : ''} onClick={() => setDrawer(true)}><Menu size={20} /><span>More</span></button>
+          <button className={drawer ? 'active' : ''} onClick={() => setDrawer(true)}><span className="tab-ico"><Menu size={20} /></span><span className="tab-lbl">More</span></button>
         </nav>
         {(status?.offline || halted || exchangeDown || mode === 'live') && (
           <div className="content" style={{ paddingBottom: 0, gap: 10 }}>
@@ -261,7 +304,7 @@ export default function Layout() {
           </div>
         )}
         <main className="content">
-          {current?.help && <div className="page-help"><Info size={14} /> <span>{current.help}</span></div>}
+          {current?.help && current.to !== '/' && <div className="page-help"><Info size={14} /> <span>{current.help}</span></div>}
           <Outlet />
         </main>
       </div>
